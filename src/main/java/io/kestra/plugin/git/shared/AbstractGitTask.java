@@ -714,7 +714,7 @@ public abstract class AbstractGitTask extends Task {
     }
 
     /**
-     * {@code DASHBOARD}, {@code APP}, {@code TEST} and {@code BLUEPRINT} are only produced by the Enterprise
+     * {@code DASHBOARD}, {@code APP}, {@code TEST}, {@code BLUEPRINT} and {@code REUSABLE_INPUTS} are only produced by the Enterprise
      * Edition's namespace/tenant sync tasks; kept here as a superset so the shared {@link DiffLine} type covers
      * every resource kind either edition can report.
      */
@@ -724,7 +724,8 @@ public abstract class AbstractGitTask extends Task {
         DASHBOARD,
         APP,
         TEST,
-        BLUEPRINT
+        BLUEPRINT,
+        REUSABLE_INPUTS
     }
 
     public enum Action {
