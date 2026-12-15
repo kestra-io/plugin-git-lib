@@ -4,7 +4,6 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -16,12 +15,16 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -33,11 +36,15 @@ import org.eclipse.jgit.api.errors.RefNotFoundException;
 import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.errors.CorruptObjectException;
 import org.eclipse.jgit.errors.MissingObjectException;
+import org.eclipse.jgit.lib.Config;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.storage.file.FileBasedConfig;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.TagOpt;
+import org.eclipse.jgit.util.FS;
 
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
@@ -60,6 +67,10 @@ import lombok.experimental.SuperBuilder;
     description = "Clones a repository over HTTP(S) or SSH, optionally checking out a branch, tag, or commit. Defaults to a shallow clone (depth 1) unless a tag or commit is requested; set `cloneSubmodules` to fetch submodules. Supports repository caching to avoid full re-clones across executions."
 )
 public abstract class AbstractClone extends AbstractCloningTask implements RunnableTask<AbstractClone.Output> {
+    // greedy up to the last '@' of the authority: passwords may hold an unencoded '@', which java.net.URI rejects
+    private static final Pattern HTTP_USER_INFO = Pattern.compile("(?i)^(https?://)[^/]*@");
+    private static final Pattern CONFIG_USER_INFO = Pattern.compile("(?i)https?://[^/\\s]*@");
+
     @Schema(
         title = "Target directory",
         description = "Subdirectory under the working directory where the repo is cloned; defaults to the working directory root."
@@ -187,9 +198,15 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                 if (isValidGitRepository(path) && isNotRepositoryCorruption(e)) {
                     throw e;
                 }
-                runContext.logger().warn("Failed to update existing repository for '{}', falling back to normal clone", stripUserInfo(rUrl), e);
+                // JGit messages embed the remote URI with its userinfo, so never log the throwable itself
+                runContext.logger().warn(
+                    "Failed to update existing repository for '{}', falling back to normal clone: {}",
+                    stripUserInfo(rUrl), CloneService.redactUserInfo(e.getMessage())
+                );
+                // a .git left by an earlier task would make the fresh clone fail on already existing refs
+                deleteGitDir(runContext, gitDir);
                 if (cacheRestored) {
-                    discardCache(runContext, gitDir, cacheKey, objectId);
+                    deleteCacheEntry(runContext, cacheKey, objectId);
                     cacheRestored = false;
                 }
                 var result = cloneFresh(runContext, rUrl, path, cloneOptions, rDepth);
@@ -303,7 +320,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
 
         if (shouldUpdateCache && Files.exists(gitDir)) {
             try {
-                var originalUrl = sanitizeGitConfigBeforeArchiving(path, runContext);
+                var originalConfigs = sanitizeGitConfigBeforeArchiving(path, runContext);
                 Map<String, String[]> removedHeaders = null;
                 try {
                     removedHeaders = stripAuthHeadersBeforeArchiving(path, runContext);
@@ -312,9 +329,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                     runContext.storage().putCacheFile(tempZip.toFile(), cacheKey, objectId);
                     runContext.logger().info("Updated repository cache for '{}'", stripUserInfo(rUrl));
                 } finally {
-                    if (originalUrl != null) {
-                        restoreGitConfigOriginUrl(path, originalUrl, runContext);
-                    }
+                    restoreGitConfigFiles(originalConfigs, runContext);
                     restoreAuthHeaders(path, removedHeaders, runContext);
                 }
             } catch (Exception e) {
@@ -326,55 +341,121 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
     }
 
     private void discardCache(RunContext runContext, Path gitDir, String cacheKey, String objectId) {
-        var logger = runContext.logger();
+        deleteGitDir(runContext, gitDir);
+        deleteCacheEntry(runContext, cacheKey, objectId);
+    }
+
+    private void deleteGitDir(RunContext runContext, Path gitDir) {
         try {
             if (Files.exists(gitDir)) {
                 FileUtils.deleteDirectory(gitDir.toFile());
             }
         } catch (Exception e) {
-            logger.warn("Failed to delete local .git directory at '{}'", gitDir, e);
+            runContext.logger().warn("Failed to delete local .git directory at '{}'", gitDir, e);
         }
+    }
+
+    private void deleteCacheEntry(RunContext runContext, String cacheKey, String objectId) {
         try {
             runContext.storage().deleteCacheFile(cacheKey, objectId);
         } catch (Exception e) {
-            logger.warn("Failed to delete cache file '{}' for object '{}' in storage", cacheKey, objectId, e);
+            runContext.logger().warn("Failed to delete cache file '{}' for object '{}' in storage", cacheKey, objectId, e);
         }
     }
 
     /**
-     * Strips credentials from {@code remote.origin.url} before the {@code .git} directory is archived. Fails closed:
-     * if the config cannot be cleaned the exception propagates so the caller skips the cache upload rather than
-     * storing credentials in internal storage.
+     * Strips credentials from every URL-valued key ({@code remote.*.url|pushurl}, {@code submodule.*.url},
+     * {@code url.<base>.insteadOf|pushInsteadOf}) of {@code .git/config} and of each {@code .git/modules/**}{@code /config}
+     * before the {@code .git} directory is archived. Fails closed: if a config cannot be cleaned, or still holds
+     * credentials in any other key, the exception propagates so the caller skips the cache upload rather than storing
+     * credentials in internal storage.
      *
-     * @return the original URL to restore after archiving, or null when nothing was changed
+     * @return the original content of every rewritten config file, to put back with {@link #restoreGitConfigFiles}
      */
-    public static String sanitizeGitConfigBeforeArchiving(Path path, RunContext runContext) {
-        try (var git = Git.open(path.toFile())) {
-            var config = git.getRepository().getConfig();
-            var originUrl = config.getString("remote", "origin", "url");
-            if (originUrl != null) {
-                var sanitized = stripUserInfo(originUrl);
-                if (!sanitized.equals(originUrl)) {
-                    runContext.logger().warn("Sanitizing repository configuration before caching: credentials in remote origin URL stripped");
-                    config.setString("remote", "origin", "url", sanitized);
+    public static Map<Path, byte[]> sanitizeGitConfigBeforeArchiving(Path path, RunContext runContext) {
+        var originals = new LinkedHashMap<Path, byte[]>();
+        try {
+            for (var file : gitConfigFiles(path.resolve(".git"))) {
+                var original = Files.readAllBytes(file);
+                var config = new FileBasedConfig(file.toFile(), FS.DETECTED);
+                config.load();
+                if (stripUrlCredentials(config)) {
+                    originals.put(file, original);
                     config.save();
-                    return originUrl;
+                }
+                if (CONFIG_USER_INFO.matcher(Files.readString(file)).find()) {
+                    throw new IllegalStateException("credentials left in a git config value that is not a known URL key");
                 }
             }
         } catch (Exception e) {
-            throw new IllegalStateException("Could not sanitize .git/config before caching, skipping cache upload", e);
+            restoreGitConfigFiles(originals, runContext);
+            throw new IllegalStateException("Could not sanitize git configuration before caching, skipping cache upload", e);
         }
-        return null;
+        if (!originals.isEmpty()) {
+            runContext.logger().warn("Sanitizing repository configuration before caching: credentials in remote and submodule URLs stripped");
+        }
+        return originals;
     }
 
-    public static void restoreGitConfigOriginUrl(Path path, String originalUrl, RunContext runContext) {
-        try (var git = Git.open(path.toFile())) {
-            var config = git.getRepository().getConfig();
-            config.setString("remote", "origin", "url", originalUrl);
-            config.save();
-        } catch (Exception e) {
-            runContext.logger().debug("Could not restore git config origin URL after archiving", e);
+    public static void restoreGitConfigFiles(Map<Path, byte[]> originals, RunContext runContext) {
+        originals.forEach((file, content) ->
+        {
+            try {
+                Files.write(file, content);
+            } catch (IOException e) {
+                runContext.logger().debug("Could not restore git config '{}' after archiving", file, e);
+            }
+        });
+    }
+
+    private static List<Path> gitConfigFiles(Path gitDir) throws IOException {
+        var main = gitDir.resolve("config");
+        if (!Files.isRegularFile(main)) {
+            throw new IOException("No git config found at " + main);
         }
+        var files = new ArrayList<Path>();
+        files.add(main);
+        var modules = gitDir.resolve("modules");
+        if (Files.isDirectory(modules)) {
+            try (var stream = Files.walk(modules)) {
+                stream.filter(p -> p.getFileName().toString().equals("config") && Files.isRegularFile(p)).forEach(files::add);
+            }
+        }
+        return files;
+    }
+
+    private static boolean stripUrlCredentials(Config config) {
+        var changed = false;
+        for (var section : List.of("remote", "submodule")) {
+            for (var subsection : List.copyOf(config.getSubsections(section))) {
+                for (var name : List.of("url", "pushurl")) {
+                    var values = config.getStringList(section, subsection, name);
+                    var stripped = Arrays.stream(values).map(AbstractClone::stripUserInfo).toArray(String[]::new);
+                    if (!Arrays.equals(values, stripped)) {
+                        config.setStringList(section, subsection, name, Arrays.asList(stripped));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        // the credentials of a url.<base>.insteadOf rewrite sit in the subsection name itself
+        for (var base : List.copyOf(config.getSubsections("url"))) {
+            var cleanBase = stripUserInfo(base);
+            var leaks = !cleanBase.equals(base);
+            var rewrites = new LinkedHashMap<String, List<String>>();
+            for (var name : List.of("insteadOf", "pushInsteadOf")) {
+                var values = Arrays.asList(config.getStringList("url", base, name));
+                var stripped = values.stream().map(AbstractClone::stripUserInfo).toList();
+                leaks |= !values.equals(stripped);
+                rewrites.put(name, stripped);
+            }
+            if (leaks) {
+                config.unsetSection("url", base);
+                rewrites.forEach((name, values) -> config.setStringList("url", cleanBase, name, values));
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     /**
@@ -414,7 +495,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         }
         try (var git = Git.open(path.toFile())) {
             var config = git.getRepository().getConfig();
-            removed.forEach((subsection, values) -> config.setStringList("http", subsection, "extraHeader", java.util.Arrays.asList(values)));
+            removed.forEach((subsection, values) -> config.setStringList("http", subsection, "extraHeader", Arrays.asList(values)));
             config.save();
         } catch (Exception e) {
             runContext.logger().debug("Could not restore http.extraHeader after archiving", e);
@@ -425,23 +506,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         if (url == null) {
             return null;
         }
-        try {
-            var uri = URI.create(url);
-            var scheme = uri.getScheme();
-            if (scheme != null && (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")) && uri.getUserInfo() != null) {
-                return new URI(
-                    uri.getScheme(),
-                    null,
-                    uri.getHost(),
-                    uri.getPort(),
-                    uri.getPath(),
-                    uri.getQuery(),
-                    uri.getFragment()
-                ).toString();
-            }
-        } catch (Exception ignored) {
-        }
-        return url;
+        return HTTP_USER_INFO.matcher(url).replaceFirst("$1");
     }
 
     private UpdateResult updateRepository(
@@ -514,8 +579,13 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                     }
                     authentified(unshallow, runContext).call();
                     updated = true;
+                    target = git.getRepository().resolve(rSha);
                 }
-                CloneService.checkoutCommit(git, rSha, logger, cloneOptions.noTags());
+                // an unknown SHA is a user error: fail before the checkout so it is not taken for a corrupt cache
+                if (target == null || !git.getRepository().getObjectDatabase().has(target)) {
+                    throw new IllegalArgumentException("commit not found: '" + rSha + "' does not exist in repository, check the 'commit' property");
+                }
+                CloneService.checkoutCommit(runContext, this, git, rSha, logger, cloneOptions.noTags());
                 git.reset().setMode(ResetType.HARD).call();
             } else if (hasTag) {
                 var rTagName = runContext.render(this.tag).as(String.class)
@@ -536,14 +606,15 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                     authentified(unshallow, runContext).call();
                     updated = true;
                 }
-                CloneService.checkoutTag(git, rTagName, logger, cloneOptions.noTags());
+                CloneService.checkoutTag(runContext, this, git, rTagName, logger, cloneOptions.noTags());
                 git.reset().setMode(ResetType.HARD).call();
             } else {
                 var targetBranch = cloneOptions.branch();
                 if (targetBranch == null) {
-                    var headRef = git.getRepository().exactRef("refs/remotes/origin/HEAD");
-                    if (headRef != null && headRef.getTarget() != null) {
-                        targetBranch = headRef.getTarget().getName().replace("refs/remotes/origin/", "");
+                    // JGit's clone never creates refs/remotes/origin/HEAD: the restored HEAD is the remote default branch
+                    var fullBranch = git.getRepository().getFullBranch();
+                    if (fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)) {
+                        targetBranch = fullBranch.substring(Constants.R_HEADS.length());
                     }
                 }
 
@@ -750,7 +821,8 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (attrs.isSymbolicLink() || file.equals(zipFile)) {
+                    // FETCH_HEAD records the remote URI, userinfo (often a token) included
+                    if (attrs.isSymbolicLink() || file.equals(zipFile) || file.getFileName().toString().equals(Constants.FETCH_HEAD)) {
                         return FileVisitResult.CONTINUE;
                     }
                     var entryName = gitDir.relativize(file).toString().replace('\\', '/');

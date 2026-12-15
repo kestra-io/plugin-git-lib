@@ -81,9 +81,9 @@ public final class CloneService {
         }
     }
 
-    /** JGit error messages embed the remote URI, userinfo included. */
-    private static String redactUserInfo(String message) {
-        return message == null ? null : message.replaceAll("(?i)(https?://)[^/@\\s]+@", "$1");
+    /** JGit error messages embed the remote URI, userinfo included (a token is often the username). */
+    public static String redactUserInfo(String message) {
+        return message == null ? null : message.replaceAll("(?i)(https?://)[^/\\s]*@", "$1");
     }
 
     private static CloneResult cloneRepository(RunContext runContext, AbstractGitTask gitTask, Logger logger, CloneRequest request, boolean hasCommit, boolean hasTag) throws Exception {
@@ -245,7 +245,7 @@ public final class CloneService {
             fetch.call();
         } catch (Exception e) {
             fetchEx = e;
-            logger.warn("Fetch before checkout failed: {}", e.getMessage());
+            logger.warn("Fetch before checkout failed: {}", redactUserInfo(e.getMessage()));
         }
 
         ObjectId target;
@@ -292,7 +292,7 @@ public final class CloneService {
             fetch.call();
         } catch (Exception e) {
             fetchEx = e;
-            logger.warn("Fetch before tag checkout failed: {}", e.getMessage());
+            logger.warn("Fetch before tag checkout failed: {}", redactUserInfo(e.getMessage()));
         }
 
         Ref tagRef = git.getRepository().findRef("refs/tags/" + rTagName);

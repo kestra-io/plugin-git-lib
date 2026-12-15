@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.io.FileUtils;
@@ -25,6 +26,7 @@ import io.kestra.core.runners.RunContext;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.git.shared.services.CloneServiceTest.GitHttpServer;
 
 import jakarta.inject.Inject;
 import lombok.*;
@@ -999,8 +1001,8 @@ class AbstractCloneTest {
         }
 
         var runContext = runContextFactory.of();
-        var strippedOriginal = AbstractClone.sanitizeGitConfigBeforeArchiving(repoDir, runContext);
-        assertThat(strippedOriginal, is(originalUrl));
+        var originals = AbstractClone.sanitizeGitConfigBeforeArchiving(repoDir, runContext);
+        assertThat(originals.keySet(), contains(repoDir.resolve(".git/config")));
 
         try (Git git = Git.open(repoDir.toFile())) {
             var config = git.getRepository().getConfig();
@@ -1010,7 +1012,7 @@ class AbstractCloneTest {
             );
         }
 
-        AbstractClone.restoreGitConfigOriginUrl(repoDir, strippedOriginal, runContext);
+        AbstractClone.restoreGitConfigFiles(originals, runContext);
         try (Git git = Git.open(repoDir.toFile())) {
             var config = git.getRepository().getConfig();
             assertThat(
@@ -1031,8 +1033,8 @@ class AbstractCloneTest {
         }
 
         var runContext = runContextFactory.of();
-        var stripped = AbstractClone.sanitizeGitConfigBeforeArchiving(repoDir, runContext);
-        assertThat(stripped, is(nullValue()));
+        var originals = AbstractClone.sanitizeGitConfigBeforeArchiving(repoDir, runContext);
+        assertThat(originals.isEmpty(), is(true));
 
         try (Git git = Git.open(repoDir.toFile())) {
             var config = git.getRepository().getConfig();
@@ -1118,5 +1120,208 @@ class AbstractCloneTest {
         assertThat(Files.readString(unpacked.resolve("config")), not(containsString("cache-leak-secret")));
         // the working copy keeps its header for later use in the same run
         assertThat(Files.readString(Path.of(out.getDirectory()).resolve(".git/config")), containsString("cache-leak-secret"));
+    }
+
+    private static void seedRemote(Path remote, String initialBranch) throws Exception {
+        try (Git git = Git.init().setDirectory(remote.toFile()).setInitialBranch(initialBranch).call()) {
+            Files.writeString(remote.resolve("file1.txt"), "first\n");
+            git.add().addFilepattern("file1.txt").call();
+            git.commit().setMessage("first").setSign(false).call();
+        }
+    }
+
+    private TestClone cachedClone(String id, String url) {
+        return TestClone.builder()
+            .id(id + "-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(url))
+            .cache(Property.ofValue(true))
+            .build();
+    }
+
+    @Test
+    void cloneWithCacheOnTopOfExistingBrokenGitDir_shouldCloneFresh() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-existing-gitdir-");
+        seedRemote(remote, "main");
+
+        var first = TestClone.builder()
+            .id("clone-existing-gitdir-first-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(remote.toUri().toString()))
+            .build();
+        var task = cachedClone("clone-existing-gitdir", remote.toUri().toString());
+        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+
+        // a .git left by an earlier task of the same working directory, with no cache entry in storage
+        Path repoPath = Path.of(first.run(runContext).getDirectory());
+        try (var stream = Files.walk(repoPath.resolve(".git/objects"))) {
+            for (var file : stream.filter(Files::isRegularFile).toList()) {
+                Files.delete(file);
+            }
+        }
+        Files.delete(repoPath.resolve("file1.txt"));
+
+        try (Git git = Git.open(remote.toFile())) {
+            Files.writeString(remote.resolve("file2.txt"), "second\n");
+            git.add().addFilepattern("file2.txt").call();
+            git.commit().setMessage("second").setSign(false).call();
+        }
+
+        var out = task.run(runContext);
+        assertThat(Files.readString(Path.of(out.getDirectory()).resolve("file2.txt")).trim(), is("second"));
+    }
+
+    @Test
+    void cloneCachedWithUnsetBranch_shouldUseLocalHeadBranch() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-trunk-");
+        seedRemote(remote, "trunk");
+        var url = remote.toUri().toString();
+
+        var seed = cachedClone("clone-trunk-seed", url);
+        seed.run(TestsUtils.mockRunContext(runContextFactory, seed, Map.of()));
+
+        List<LogEntry> logs = new CopyOnWriteArrayList<>();
+        logQueue.addListener(logs::add);
+
+        var task = cachedClone("clone-trunk", url);
+        task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+
+        var updated = TestsUtils.awaitLogs(logs, e -> e.getMessage() != null && e.getMessage().contains("Checked out and updated branch trunk"), 1);
+        assertThat(updated, hasSize(1));
+        assertThat(logs.stream().filter(e -> e.getMessage() != null && e.getMessage().contains("falling back to normal clone")).toList(), is(empty()));
+    }
+
+    @Test
+    void cloneCachedWithUnknownFullSha_shouldKeepCacheEntry() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-unknown-sha-");
+        seedRemote(remote, "main");
+        var url = remote.toUri().toString();
+
+        var seed = cachedClone("clone-unknown-sha-seed", url);
+        var seedContext = TestsUtils.mockRunContext(runContextFactory, seed, Map.of());
+        seed.run(seedContext);
+        var objectId = AbstractClone.computeCacheObjectId(url, null);
+        assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
+
+        var task = TestClone.builder()
+            .id("clone-unknown-sha-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(url))
+            .commit(Property.ofValue("0123456789abcdef0123456789abcdef01234567"))
+            .cache(Property.ofValue(true))
+            .build();
+        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+
+        var ex = assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
+        assertThat(ex.getMessage(), containsString("commit not found"));
+        assertThat(
+            "An unknown commit must not discard a valid cache entry",
+            runContext.storage().getCacheFile("git-cache", objectId, null).isPresent(),
+            is(true)
+        );
+    }
+
+    @Test
+    void cloneCachedAtCommit_shouldAuthenticateCheckoutFetch() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-auth-commit-");
+        try (Git origin = Git.init().setDirectory(remote.toFile()).call()) {
+            Files.writeString(remote.resolve("file1.txt"), "first\n");
+            origin.add().addFilepattern("file1.txt").call();
+            var commit = origin.commit().setMessage("first").setSign(false).call();
+
+            try (var server = new GitHttpServer(origin.getRepository(), "gituser", "gitpassword")) {
+                var seed = TestClone.builder()
+                    .id("clone-auth-commit-seed-" + IdUtils.create())
+                    .type(TestClone.class.getName())
+                    .url(Property.ofValue(server.getUrl()))
+                    .username(Property.ofValue("gituser"))
+                    .password(Property.ofValue("gitpassword"))
+                    .cache(Property.ofValue(true))
+                    .build();
+                seed.run(TestsUtils.mockRunContext(runContextFactory, seed, Map.of()));
+
+                List<LogEntry> logs = new CopyOnWriteArrayList<>();
+                logQueue.addListener(logs::add);
+
+                var task = TestClone.builder()
+                    .id("clone-auth-commit-" + IdUtils.create())
+                    .type(TestClone.class.getName())
+                    .url(Property.ofValue(server.getUrl()))
+                    .username(Property.ofValue("gituser"))
+                    .password(Property.ofValue("gitpassword"))
+                    .commit(Property.ofValue(commit.name()))
+                    .cache(Property.ofValue(true))
+                    .build();
+                task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+
+                var checkedOut = TestsUtils.awaitLogs(logs, e -> e.getMessage() != null && e.getMessage().contains("Checked out commit " + commit.name()), 1);
+                assertThat(checkedOut, hasSize(1));
+                assertThat(logs.stream().filter(e -> e.getMessage() != null && e.getMessage().contains("Fetch before checkout failed")).toList(), is(empty()));
+            }
+        }
+    }
+
+    @Test
+    void createZipArchive_shouldLeaveOutFetchHead() throws Exception {
+        var gitDir = Files.createTempDirectory("git-zip-fetch-head-");
+        Files.writeString(gitDir.resolve("HEAD"), "ref: refs/heads/main\n");
+        Files.writeString(gitDir.resolve("FETCH_HEAD"), "abc\t\tbranch 'main' of https://secret-token@host/org/repo.git\n");
+        var zip = Files.createTempFile("git-zip-fetch-head-", ".zip");
+
+        AbstractClone.createZipArchive(gitDir, zip);
+
+        try (var zipFile = new ZipFile(zip.toFile())) {
+            var names = zipFile.stream().map(ZipEntry::getName).toList();
+            assertThat(names, hasItem("HEAD"));
+            assertThat(names, not(hasItem("FETCH_HEAD")));
+        }
+    }
+
+    @Test
+    void stripUserInfo_shouldHandlePasswordsThatUriRejects() {
+        assertThat(AbstractClone.stripUserInfo("https://user:p@ss@host/org/repo.git"), is("https://host/org/repo.git"));
+        assertThat(AbstractClone.stripUserInfo("https://user:p^s|s#x y@host:8443/org/repo.git"), is("https://host:8443/org/repo.git"));
+        assertThat(AbstractClone.stripUserInfo("https://token@host/org/repo.git"), is("https://host/org/repo.git"));
+    }
+
+    @Test
+    void sanitizeGitConfigBeforeArchiving_shouldStripEveryUrlValuedKeyIncludingSubmodules() throws Exception {
+        var repoDir = Files.createTempDirectory("git-sanitize-all-urls-");
+        try (Git git = Git.init().setDirectory(repoDir.toFile()).call()) {
+            var config = git.getRepository().getConfig();
+            config.setString("remote", "origin", "url", "https://user:secret1@host/org/repo.git");
+            config.setString("remote", "upstream", "pushurl", "https://secret2@host/org/up.git");
+            config.setString("submodule", "lib", "url", "https://oauth2:secret3@host/org/lib.git");
+            config.setString("url", "https://secret4@host/", "insteadOf", "https://host/");
+            config.save();
+        }
+        var moduleConfig = repoDir.resolve(".git/modules/lib/config");
+        Files.createDirectories(moduleConfig.getParent());
+        Files.writeString(moduleConfig, "[remote \"origin\"]\n\turl = https://oauth2:secret5@host/org/lib.git\n");
+
+        var runContext = runContextFactory.of();
+        var originals = AbstractClone.sanitizeGitConfigBeforeArchiving(repoDir, runContext);
+
+        var archived = Files.readString(repoDir.resolve(".git/config")) + Files.readString(moduleConfig);
+        assertThat(archived, not(containsString("secret")));
+        assertThat(archived, containsString("https://host/org/lib.git"));
+        assertThat(archived, containsString("https://host/"));
+
+        AbstractClone.restoreGitConfigFiles(originals, runContext);
+        var restored = Files.readString(repoDir.resolve(".git/config")) + Files.readString(moduleConfig);
+        assertThat(restored, allOf(containsString("secret1"), containsString("secret2"), containsString("secret3"), containsString("secret4"), containsString("secret5")));
+    }
+
+    @Test
+    void sanitizeGitConfigBeforeArchiving_shouldFailClosedWhenCredentialsRemainInConfig() throws Exception {
+        var repoDir = Files.createTempDirectory("git-sanitize-leftover-");
+        try (Git git = Git.init().setDirectory(repoDir.toFile()).call()) {
+            var config = git.getRepository().getConfig();
+            config.setString("custom", null, "mirror", "https://secret@host/org/repo.git");
+            config.save();
+        }
+
+        assertThrows(IllegalStateException.class, () -> AbstractClone.sanitizeGitConfigBeforeArchiving(repoDir, runContextFactory.of()));
+        assertThat(Files.readString(repoDir.resolve(".git/config")), containsString("secret"));
     }
 }
