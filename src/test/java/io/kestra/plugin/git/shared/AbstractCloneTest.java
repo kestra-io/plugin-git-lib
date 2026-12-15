@@ -1222,6 +1222,60 @@ class AbstractCloneTest {
     }
 
     @Test
+    void cloneShallowCachedWithUnknownFullSha_shouldKeepCacheEntryWithoutFallback() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-shallow-unknown-sha-");
+        try (Git git = Git.init().setDirectory(remote.toFile()).call()) {
+            for (var name : List.of("file1.txt", "file2.txt", "file3.txt")) {
+                Files.writeString(remote.resolve(name), name + "\n");
+                git.add().addFilepattern(name).call();
+                git.commit().setMessage(name).setSign(false).call();
+            }
+        }
+        try (var origin = Git.open(remote.toFile()); var server = new GitHttpServer(origin.getRepository(), "gituser", "gitpassword")) {
+        var url = server.getUrl();
+
+        var seed = TestClone.builder()
+            .id("clone-shallow-unknown-sha-seed-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(url))
+            .username(Property.ofValue("gituser"))
+            .password(Property.ofValue("gitpassword"))
+            .depth(Property.ofValue(1))
+            .cache(Property.ofValue(true))
+            .build();
+        var seedContext = TestsUtils.mockRunContext(runContextFactory, seed, Map.of());
+        seed.run(seedContext);
+        var objectId = AbstractClone.computeCacheObjectId(url, null);
+        assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
+
+        List<LogEntry> logs = new CopyOnWriteArrayList<>();
+        logQueue.addListener(logs::add);
+
+        var task = TestClone.builder()
+            .id("clone-shallow-unknown-sha-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(url))
+            .username(Property.ofValue("gituser"))
+            .password(Property.ofValue("gitpassword"))
+            .commit(Property.ofValue("0123456789abcdef0123456789abcdef01234567"))
+            .cache(Property.ofValue(true))
+            .build();
+        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+
+        var ex = assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
+        assertThat(ex.getMessage(), containsString("commit not found"));
+        assertThat(
+            "An unknown commit must not discard a valid cache entry",
+            runContext.storage().getCacheFile("git-cache", objectId, null).isPresent(),
+            is(true)
+        );
+        var unshallowed = TestsUtils.awaitLogs(logs, e -> e.getMessage() != null && e.getMessage().contains("unshallowing repository"), 1);
+        assertThat(unshallowed, hasSize(1));
+        assertThat(logs.stream().filter(e -> e.getMessage() != null && e.getMessage().contains("falling back to normal clone")).toList(), is(empty()));
+            }
+    }
+
+    @Test
     void cloneCachedAtCommit_shouldAuthenticateCheckoutFetch() throws Exception {
         Path remote = Files.createTempDirectory("git-remote-auth-commit-");
         try (Git origin = Git.init().setDirectory(remote.toFile()).call()) {
