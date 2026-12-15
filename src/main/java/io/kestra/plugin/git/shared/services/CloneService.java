@@ -21,6 +21,7 @@ import org.slf4j.Logger;
 
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
+import io.kestra.plugin.git.shared.AbstractClone;
 import io.kestra.plugin.git.shared.AbstractGitTask;
 
 import lombok.Builder;
@@ -66,7 +67,7 @@ public final class CloneService {
         boolean hasCommit = request.commit() != null;
         boolean hasTag = request.tag() != null;
 
-        logger.info("Start cloning from '{}'", request.url());
+        logger.info("Start cloning from '{}'", AbstractClone.stripUserInfo(request.url()));
 
         try {
             if (isNonEmptyDirectory(request.path())) {
@@ -75,9 +76,14 @@ public final class CloneService {
             }
             return cloneRepository(runContext, gitTask, logger, request, hasCommit, hasTag);
         } catch (TransportException e) {
-            logger.error("Git clone failed for '{}': {}", request.url(), e.getMessage());
+            logger.error("Git clone failed for '{}': {}", AbstractClone.stripUserInfo(request.url()), redactUserInfo(e.getMessage()));
             throw e;
         }
+    }
+
+    /** JGit error messages embed the remote URI, userinfo included. */
+    private static String redactUserInfo(String message) {
+        return message == null ? null : message.replaceAll("(?i)(https?://)[^/@\\s]+@", "$1");
     }
 
     private static CloneResult cloneRepository(RunContext runContext, AbstractGitTask gitTask, Logger logger, CloneRequest request, boolean hasCommit, boolean hasTag) throws Exception {

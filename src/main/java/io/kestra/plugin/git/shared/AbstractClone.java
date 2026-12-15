@@ -17,7 +17,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -302,7 +304,9 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         if (shouldUpdateCache && Files.exists(gitDir)) {
             try {
                 var originalUrl = sanitizeGitConfigBeforeArchiving(path, runContext);
+                Map<String, String[]> removedHeaders = null;
                 try {
+                    removedHeaders = stripAuthHeadersBeforeArchiving(path, runContext);
                     var tempZip = runContext.workingDir().createTempFile(".zip");
                     createZipArchive(gitDir, tempZip);
                     runContext.storage().putCacheFile(tempZip.toFile(), cacheKey, objectId);
@@ -311,6 +315,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                     if (originalUrl != null) {
                         restoreGitConfigOriginUrl(path, originalUrl, runContext);
                     }
+                    restoreAuthHeaders(path, removedHeaders, runContext);
                 }
             } catch (Exception e) {
                 runContext.logger().warn("Failed to update repository cache for '{}'", stripUserInfo(rUrl), e);
@@ -336,7 +341,14 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         }
     }
 
-    static String sanitizeGitConfigBeforeArchiving(Path path, RunContext runContext) {
+    /**
+     * Strips credentials from {@code remote.origin.url} before the {@code .git} directory is archived. Fails closed:
+     * if the config cannot be cleaned the exception propagates so the caller skips the cache upload rather than
+     * storing credentials in internal storage.
+     *
+     * @return the original URL to restore after archiving, or null when nothing was changed
+     */
+    public static String sanitizeGitConfigBeforeArchiving(Path path, RunContext runContext) {
         try (var git = Git.open(path.toFile())) {
             var config = git.getRepository().getConfig();
             var originUrl = config.getString("remote", "origin", "url");
@@ -350,12 +362,12 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                 }
             }
         } catch (Exception e) {
-            runContext.logger().debug("Could not sanitize git config before archiving", e);
+            throw new IllegalStateException("Could not sanitize .git/config before caching, skipping cache upload", e);
         }
         return null;
     }
 
-    static void restoreGitConfigOriginUrl(Path path, String originalUrl, RunContext runContext) {
+    public static void restoreGitConfigOriginUrl(Path path, String originalUrl, RunContext runContext) {
         try (var git = Git.open(path.toFile())) {
             var config = git.getRepository().getConfig();
             config.setString("remote", "origin", "url", originalUrl);
@@ -365,7 +377,51 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         }
     }
 
-    static String stripUserInfo(String url) {
+    /**
+     * Removes every {@code http.extraHeader} value (global or per-URL) from {@code .git/config} before archiving, as
+     * such headers typically carry an {@code Authorization} token set through {@code gitConfig}. Fails closed like
+     * {@link #sanitizeGitConfigBeforeArchiving}.
+     *
+     * @return the removed values keyed by subsection (null for the plain {@code http} section), to restore afterwards
+     */
+    static Map<String, String[]> stripAuthHeadersBeforeArchiving(Path path, RunContext runContext) {
+        try (var git = Git.open(path.toFile())) {
+            var config = git.getRepository().getConfig();
+            var removed = new HashMap<String, String[]>();
+            var subsections = new ArrayList<String>();
+            subsections.add(null);
+            subsections.addAll(config.getSubsections("http"));
+            for (var subsection : subsections) {
+                var values = config.getStringList("http", subsection, "extraHeader");
+                if (values.length > 0) {
+                    removed.put(subsection, values);
+                    config.unset("http", subsection, "extraHeader");
+                }
+            }
+            if (!removed.isEmpty()) {
+                runContext.logger().warn("Removing http.extraHeader entries from repository configuration before caching");
+                config.save();
+            }
+            return removed;
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not remove http.extraHeader from .git/config before caching, skipping cache upload", e);
+        }
+    }
+
+    static void restoreAuthHeaders(Path path, Map<String, String[]> removed, RunContext runContext) {
+        if (removed == null || removed.isEmpty()) {
+            return;
+        }
+        try (var git = Git.open(path.toFile())) {
+            var config = git.getRepository().getConfig();
+            removed.forEach((subsection, values) -> config.setStringList("http", subsection, "extraHeader", java.util.Arrays.asList(values)));
+            config.save();
+        } catch (Exception e) {
+            runContext.logger().debug("Could not restore http.extraHeader after archiving", e);
+        }
+    }
+
+    public static String stripUserInfo(String url) {
         if (url == null) {
             return null;
         }
@@ -656,14 +712,14 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         return branch.startsWith("refs/heads/") ? branch.substring("refs/heads/".length()) : branch;
     }
 
-    static String computeCacheObjectId(String url, String branch) {
+    public static String computeCacheObjectId(String url, String branch) {
         var sanitizedUrl = stripUserInfo(url);
         var key = sanitizedUrl + (branch != null && !branch.isBlank() ? ":" + shortBranchName(branch) : "");
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             var hash = digest.digest(key.getBytes(StandardCharsets.UTF_8));
             var hexString = new StringBuilder();
-            for (byte b : hash) {
+            for (var b : hash) {
                 var hex = Integer.toHexString(0xff & b);
                 if (hex.length() == 1) {
                     hexString.append('0');
@@ -676,7 +732,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         }
     }
 
-    static void createZipArchive(Path gitDir, Path zipFile) throws IOException {
+    public static void createZipArchive(Path gitDir, Path zipFile) throws IOException {
         try (var zos = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(zipFile)))) {
             Files.walkFileTree(gitDir, new SimpleFileVisitor<>() {
                 @Override
@@ -709,7 +765,7 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         }
     }
 
-    static int extractZipArchive(InputStream is, Path targetDir) throws IOException {
+    public static int extractZipArchive(InputStream is, Path targetDir) throws IOException {
         // normalize first: a directory such as ./repo keeps its "." segment otherwise and no entry would match
         var base = targetDir.toAbsolutePath().normalize();
         var count = 0;

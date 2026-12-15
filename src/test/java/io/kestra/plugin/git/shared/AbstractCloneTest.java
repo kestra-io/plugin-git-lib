@@ -2,12 +2,10 @@ package io.kestra.plugin.git.shared;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -22,9 +20,9 @@ import org.junit.jupiter.api.Test;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.executions.LogEntry;
 import io.kestra.core.models.property.Property;
-import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.queues.DispatchQueueInterface;
 import io.kestra.core.runners.RunContext;
+import io.kestra.core.utils.IdUtils;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.TestsUtils;
 
@@ -481,7 +479,7 @@ class AbstractCloneTest {
         }
 
         TestClone task = TestClone.builder()
-            .id("clone-incremental")
+            .id("clone-incremental-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -520,7 +518,7 @@ class AbstractCloneTest {
 
         for (boolean cache : List.of(false, true)) {
             TestClone task = TestClone.builder()
-                .id("clone-broken-gitdir-" + cache)
+                .id("clone-broken-gitdir-" + cache + "-" + IdUtils.create())
                 .type(TestClone.class.getName())
                 .url(Property.ofValue(remote.toUri().toString()))
                 .cache(Property.ofValue(cache))
@@ -547,7 +545,7 @@ class AbstractCloneTest {
         }
 
         TestClone seed = TestClone.builder()
-            .id("clone-missing-tag-seed")
+            .id("clone-missing-tag-seed-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -559,7 +557,7 @@ class AbstractCloneTest {
         assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
 
         TestClone task = TestClone.builder()
-            .id("clone-missing-tag")
+            .id("clone-missing-tag-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .tag(Property.ofValue("v9.9"))
@@ -586,7 +584,7 @@ class AbstractCloneTest {
         String url = remote.toUri().toString();
 
         TestClone seed = TestClone.builder()
-            .id("clone-unreachable-seed")
+            .id("clone-unreachable-seed-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(url))
             .cache(Property.ofValue(true))
@@ -601,7 +599,7 @@ class AbstractCloneTest {
         FileUtils.deleteDirectory(remote.toFile());
 
         TestClone task = TestClone.builder()
-            .id("clone-unreachable")
+            .id("clone-unreachable-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(url))
             .cache(Property.ofValue(true))
@@ -630,7 +628,7 @@ class AbstractCloneTest {
 
         // RunContext 1 with cache enabled using real mock context (with namespace & flow)
         TestClone task1 = TestClone.builder()
-            .id("clone-cache-1")
+            .id("clone-cache-1-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -655,7 +653,7 @@ class AbstractCloneTest {
 
         // RunContext 2 (fresh directory) with cache enabled - restores cache and updates to commit 2
         TestClone task2 = TestClone.builder()
-            .id("clone-cache-2")
+            .id("clone-cache-2-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -676,7 +674,7 @@ class AbstractCloneTest {
         logQueue.addListener(logs3::add);
 
         TestClone task3 = TestClone.builder()
-            .id("clone-cache-3")
+            .id("clone-cache-3-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -709,7 +707,7 @@ class AbstractCloneTest {
         }
 
         TestClone task = TestClone.builder()
-            .id("clone-corrupted-cache")
+            .id("clone-corrupted-cache-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -757,7 +755,7 @@ class AbstractCloneTest {
 
         // Run 1: seed cache with default depth: 1 (shallow)
         TestClone task1 = TestClone.builder()
-            .id("clone-shallow-seed")
+            .id("clone-shallow-seed-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -771,7 +769,7 @@ class AbstractCloneTest {
 
         // Run 2: fresh directory with cache enabled, pinning older commit 1
         TestClone task2 = TestClone.builder()
-            .id("clone-pin-older")
+            .id("clone-pin-older-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -809,7 +807,7 @@ class AbstractCloneTest {
         }
 
         TestClone task1 = TestClone.builder()
-            .id("clone-pack-seed")
+            .id("clone-pack-seed-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -852,7 +850,7 @@ class AbstractCloneTest {
         logQueue.addListener(logs::add);
 
         TestClone task2 = TestClone.builder()
-            .id("clone-pack-heal")
+            .id("clone-pack-heal-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -903,7 +901,7 @@ class AbstractCloneTest {
         }
 
         TestClone seed = TestClone.builder()
-            .id("clone-missing-objects-seed")
+            .id("clone-missing-objects-seed-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -938,7 +936,7 @@ class AbstractCloneTest {
         }
 
         TestClone task = TestClone.builder()
-            .id("clone-missing-objects")
+            .id("clone-missing-objects-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
@@ -1043,5 +1041,82 @@ class AbstractCloneTest {
                 is(sshUrl)
             );
         }
+    }
+
+    @Test
+    void cloneFailure_shouldNotLogCredentialsFromUrl() {
+        List<LogEntry> logs = new CopyOnWriteArrayList<>();
+        logQueue.addListener(logs::add);
+
+        TestClone task = TestClone.builder()
+            .id("clone-secret-url-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue("http://user:s3cr3t-token@localhost:1/org/repo.git"))
+            .build();
+
+        assertThrows(Exception.class, () -> task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of())));
+
+        assertThat(logs.stream().map(LogEntry::getMessage).toList(), hasItem(containsString("http://localhost:1/org/repo.git")));
+        assertThat(logs.stream().map(LogEntry::getMessage).filter(m -> m != null && m.contains("s3cr3t-token")).toList(), is(empty()));
+    }
+
+    @Test
+    void sanitizeGitConfigBeforeArchiving_shouldFailClosedWhenConfigCannotBeCleaned() throws Exception {
+        var notARepo = Files.createTempDirectory("git-sanitize-not-a-repo-");
+
+        assertThrows(
+            IllegalStateException.class,
+            () -> AbstractClone.sanitizeGitConfigBeforeArchiving(notARepo, runContextFactory.of())
+        );
+    }
+
+    @Test
+    void stripAuthHeadersBeforeArchiving_shouldRemoveAndRestoreExtraHeaders() throws Exception {
+        var repoDir = Files.createTempDirectory("git-strip-headers-test-");
+        try (Git git = Git.init().setDirectory(repoDir.toFile()).call()) {
+            var config = git.getRepository().getConfig();
+            config.setString("http", null, "extraHeader", "Authorization: Bearer global-secret");
+            config.setString("http", "https://github.com/", "extraHeader", "Authorization: Bearer scoped-secret");
+            config.save();
+        }
+
+        var runContext = runContextFactory.of();
+        var removed = AbstractClone.stripAuthHeadersBeforeArchiving(repoDir, runContext);
+        assertThat(removed.keySet(), containsInAnyOrder(null, "https://github.com/"));
+        assertThat(Files.readString(repoDir.resolve(".git/config")), not(containsString("secret")));
+
+        AbstractClone.restoreAuthHeaders(repoDir, removed, runContext);
+        assertThat(Files.readString(repoDir.resolve(".git/config")), allOf(containsString("global-secret"), containsString("scoped-secret")));
+    }
+
+    @Test
+    void cloneWithCache_shouldNotStoreAuthHeaderFromGitConfig() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-header-cache-");
+        try (Git git = Git.init().setDirectory(remote.toFile()).call()) {
+            Files.writeString(remote.resolve("file1.txt"), "first\n");
+            git.add().addFilepattern("file1.txt").call();
+            git.commit().setMessage("first").setSign(false).call();
+        }
+
+        TestClone task = TestClone.builder()
+            .id("clone-header-cache-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(remote.toUri().toString()))
+            .cache(Property.ofValue(true))
+            .gitConfig(Property.ofValue(Map.of("http.extraHeader", "Authorization: Bearer cache-leak-secret")))
+            .build();
+        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+
+        AbstractClone.Output out = task.run(runContext);
+
+        var cached = runContext.storage().getCacheFile("git-cache", AbstractClone.computeCacheObjectId(remote.toUri().toString(), null), null);
+        assertThat(cached.isPresent(), is(true));
+        var unpacked = Files.createTempDirectory("git-header-unpack-");
+        try (var is = cached.get()) {
+            AbstractClone.extractZipArchive(is, unpacked);
+        }
+        assertThat(Files.readString(unpacked.resolve("config")), not(containsString("cache-leak-secret")));
+        // the working copy keeps its header for later use in the same run
+        assertThat(Files.readString(Path.of(out.getDirectory()).resolve(".git/config")), containsString("cache-leak-secret"));
     }
 }
