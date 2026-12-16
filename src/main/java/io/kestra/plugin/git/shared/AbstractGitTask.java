@@ -176,7 +176,10 @@ public abstract class AbstractGitTask extends Task {
 
     @Schema(
         title = "Disable proxy for HTTP",
-        description = "When true, forces direct connections instead of using the JVM proxy settings. Applies to this task only and to HTTP(S) remotes only."
+        description = """
+            When true, forces direct connections instead of using the JVM proxy settings. \
+            Applies to this task only and to HTTP(S) remotes only.""",
+        defaultValue = "false"
     )
     @PluginProperty(group = "advanced")
     protected Property<Boolean> noProxy;
@@ -189,7 +192,9 @@ public abstract class AbstractGitTask extends Task {
 
     @Schema(
         title = "HTTP connect timeout (ms)",
-        description = "Maximum time to establish the TCP connection. `0` means no limit. Applies to this task only and to HTTP(S) remotes only.",
+        description = """
+            Maximum time to establish the TCP connection. `0` means no limit. \
+            Applies to this task only and to HTTP(S) remotes only.""",
         defaultValue = "10000"
     )
     @PluginProperty(group = "execution")

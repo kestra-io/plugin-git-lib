@@ -83,16 +83,19 @@ class TrustedCaGitTransportTest {
     private RunContextFactory runContextFactory;
 
     private org.eclipse.jgit.transport.http.HttpConnectionFactory previousFactory;
+    private java.net.ProxySelector previousSelector;
     private GitServer server;
 
     @BeforeEach
     void rememberGlobalFactory() {
         previousFactory = HttpTransport.getConnectionFactory();
+        previousSelector = java.net.ProxySelector.getDefault();
     }
 
     @AfterEach
     void restoreGlobalFactory() throws Exception {
         HttpTransport.setConnectionFactory(previousFactory);
+        java.net.ProxySelector.setDefault(previousSelector);
         if (server != null) {
             server.close();
         }
@@ -153,6 +156,18 @@ class TrustedCaGitTransportTest {
     @MethodSource("factories")
     void trustedCaComposesWithNoProxyAndTimeouts(org.eclipse.jgit.transport.http.HttpConnectionFactory factory) throws Exception {
         HttpTransport.setConnectionFactory(factory);
+        // A dead proxy: the request only succeeds if noProxy is honoured together with the CA
+        java.net.ProxySelector.setDefault(new java.net.ProxySelector() {
+            @Override
+            public java.util.List<Proxy> select(java.net.URI uri) {
+                return java.util.List.of(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 1)));
+            }
+
+            @Override
+            public void connectFailed(java.net.URI uri, java.net.SocketAddress sa, IOException ioe) {
+                // nothing to do
+            }
+        });
         var keyStore = TlsTestSupport.selfSignedKeyStore(tempDir.resolve("server.p12"));
         var url = serve(keyStore).url();
         var task = TestCloningTask.builder()
@@ -278,50 +293,6 @@ class TrustedCaGitTransportTest {
                 assertThat(((SshTransport) sshTransport).getSshSessionFactory(), is(not(sameInstance(defaultSshFactory))));
                 assertThat(((TransportHttp) httpTransport).getHttpConnectionFactory(), instanceOf(TrustedCaHttpConnectionFactory.class));
             }
-        }
-    }
-
-    @Test
-    void compositeCallback_wrapsTheTransportsOwnFactoryNotTheGlobalOne() throws Exception {
-        var used = new AtomicReference<String>();
-        var real = HttpTransport.getConnectionFactory();
-        var own = new org.eclipse.jgit.transport.http.HttpConnectionFactory() {
-            @Override
-            public HttpConnection create(URL url) throws IOException {
-                used.set("own");
-                return real.create(url);
-            }
-
-            @Override
-            public HttpConnection create(URL url, Proxy p) throws IOException {
-                used.set("own");
-                return real.create(url, p);
-            }
-        };
-        var callback = new TaskTransportConfigCallback(null, new TrustManager[0]);
-
-        try (var git = Git.init().setDirectory(tempDir.resolve("local").toFile()).call();
-            var transport = Transport.open(git.getRepository(), new URIish("https://127.0.0.1/repo.git"))) {
-            var http = (TransportHttp) transport;
-            http.setHttpConnectionFactory(own);
-            // Simulates another task reconfiguring the JVM-global factory after Transport.open
-            HttpTransport.setConnectionFactory(new org.eclipse.jgit.transport.http.HttpConnectionFactory() {
-                @Override
-                public HttpConnection create(URL url) {
-                    used.set("global");
-                    throw new IllegalStateException("global factory must not be used");
-                }
-
-                @Override
-                public HttpConnection create(URL url, Proxy p) {
-                    return create(url);
-                }
-            });
-
-            callback.configure(transport);
-            http.getHttpConnectionFactory().create(new URL("https://127.0.0.1:1/"));
-
-            assertThat(used.get(), is("own"));
         }
     }
 

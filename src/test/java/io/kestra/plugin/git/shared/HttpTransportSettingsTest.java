@@ -7,6 +7,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URL;
@@ -30,6 +31,9 @@ import org.eclipse.jgit.transport.TransportHttp;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.transport.http.HttpConnection;
 import org.eclipse.jgit.transport.http.HttpConnectionFactory;
+import org.eclipse.jgit.transport.http.JDKHttpConnectionFactory;
+import org.eclipse.jgit.transport.http.apache.HttpClientConnection;
+import org.eclipse.jgit.transport.http.apache.HttpClientConnectionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +59,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -96,7 +101,7 @@ class HttpTransportSettingsTest {
     private ServerSocket silentServer(AtomicInteger accepted) throws IOException {
         var socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         sockets.add(socket);
-        var held = new CopyOnWriteArrayList<java.net.Socket>();
+        var held = new CopyOnWriteArrayList<Socket>();
         Thread.ofVirtual().start(() -> {
             try {
                 while (!socket.isClosed()) {
@@ -231,6 +236,60 @@ class HttpTransportSettingsTest {
     }
 
     @Test
+    void negativeConnectTimeoutIsRejectedWithItsPropertyName() {
+        var task = task().connectTimeout(Property.ofValue(-1)).build();
+
+        var failure = assertThrows(IllegalArgumentException.class, () -> lsRemote(task, "http://127.0.0.1:1/repo.git"));
+
+        assertThat(failure.getMessage(), containsString("connectTimeout"));
+    }
+
+    @Test
+    void negativeTimeoutFromAnExpressionIsRejected() {
+        var task = task().readTimeout(Property.ofExpression("{{ -1 }}")).build();
+
+        var failure = assertThrows(IllegalArgumentException.class, () -> lsRemote(task, "http://127.0.0.1:1/repo.git"));
+
+        assertThat(failure.getMessage(), containsString("readTimeout"));
+    }
+
+    @Test
+    void httpTransportUsesAnApacheChainWhateverTheGlobalFactoryIs() throws Exception {
+        HttpTransport.setConnectionFactory(new JDKHttpConnectionFactory());
+        var global = HttpTransport.getConnectionFactory();
+        var created = new ArrayList<HttpConnection>();
+        var callback = new TaskTransportConfigCallback(null, null, HttpSettings.NONE);
+
+        try (var git = Git.init().setDirectory(tempDir.resolve("local").toFile()).call();
+            var transport = Transport.open(git.getRepository(), new URIish("http://127.0.0.1/repo.git"))) {
+            callback.configure(transport);
+
+            var factory = ((TransportHttp) transport).getHttpConnectionFactory();
+            assertThat(factory, is(not(sameInstance(global))));
+            created.add(factory.create(new URL("http://127.0.0.1:1/")));
+            assertThat(created.get(0), instanceOf(HttpClientConnection.class));
+            assertThat(HttpTransport.getConnectionFactory(), is(sameInstance(global)));
+        }
+    }
+
+    @Test
+    void settingsAreLayeredOnTheInjectedBaseFactory() throws Exception {
+        var base = new AtomicInteger();
+        var callback = new TaskTransportConfigCallback(null, new TrustManager[0], new HttpSettings(false, 1000, 2000), () -> {
+            base.incrementAndGet();
+            return new HttpClientConnectionFactory();
+        });
+
+        try (var git = Git.init().setDirectory(tempDir.resolve("local").toFile()).call();
+            var transport = Transport.open(git.getRepository(), new URIish("https://127.0.0.1/repo.git"))) {
+            callback.configure(transport);
+
+            assertThat(base.get(), is(1));
+            assertThat(((TransportHttp) transport).getHttpConnectionFactory(), instanceOf(TrustedCaHttpConnectionFactory.class));
+        }
+    }
+
+    @Test
     void wrapperAppliesTimeoutsAndNoProxyToEachConnection() throws Exception {
         var calls = new ArrayList<String>();
         var usedProxy = new ArrayList<java.net.Proxy>();
@@ -287,16 +346,15 @@ class HttpTransportSettingsTest {
     }
 
     @Test
-    void callbackWithoutSettingsLeavesTheTransportUntouched() throws Exception {
+    void callbackWithoutSettingsOnlySwitchesToTheApacheClientAndKeepsTimeouts() throws Exception {
         var callback = new TaskTransportConfigCallback(null, null);
 
         try (var git = Git.init().setDirectory(tempDir.resolve("local").toFile()).call();
             var http = Transport.open(git.getRepository(), new URIish("https://127.0.0.1/repo.git"))) {
-            var own = ((TransportHttp) http).getHttpConnectionFactory();
-
             callback.configure(http);
 
-            assertThat(((TransportHttp) http).getHttpConnectionFactory(), is(sameInstance(own)));
+            var connection = ((TransportHttp) http).getHttpConnectionFactory().create(new URL("https://127.0.0.1:1/"));
+            assertThat(connection, instanceOf(HttpClientConnection.class));
             assertThat(http.getTimeout(), is(0));
         }
     }
