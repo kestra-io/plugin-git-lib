@@ -16,6 +16,7 @@ import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.io.FileUtils;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.PersonIdent;
 import org.junit.jupiter.api.Test;
 
@@ -957,58 +958,55 @@ class AbstractCloneTest {
         }
     }
 
-    /**
-     * Creates a remote whose default branch is main (file.txt = "main") and which also holds
-     * a second branch (file.txt = "<branch>"); returns the SHA of the tip of that second branch.
-     */
-    private static String remoteWithSecondBranch(Path remote, String branch) throws Exception {
-        try (Git git = Git.init().setDirectory(remote.toFile()).setInitialBranch("main").call()) {
-            Files.writeString(remote.resolve("file.txt"), "main\n");
+    // default branch plus a second one, each with its own file.txt; returns the tip SHA of the second
+    private static String remoteWithSecondBranch(Path remote, String defaultBranch, String branch) throws Exception {
+        try (Git git = Git.init().setDirectory(remote.toFile()).setInitialBranch(defaultBranch).call()) {
+            Files.writeString(remote.resolve("file.txt"), defaultBranch + "\n");
             git.add().addFilepattern("file.txt").call();
-            git.commit().setMessage("main").setSign(false).call();
+            git.commit().setMessage(defaultBranch).setSign(false).call();
 
             git.checkout().setCreateBranch(true).setName(branch).call();
             Files.writeString(remote.resolve("file.txt"), branch + "\n");
             git.add().addFilepattern("file.txt").call();
             var tip = git.commit().setMessage(branch).setSign(false).call();
-            git.checkout().setName("main").call();
+            git.checkout().setName(defaultBranch).call();
             return tip.name();
         }
     }
 
     @Test
     void cloneCachedWithoutBranch_shouldUseRemoteDefaultBranchNotLocalHead() throws Exception {
-        Path remote = Files.createTempDirectory("git-remote-default-branch-");
-        remoteWithSecondBranch(remote, "feature");
+        var remote = Files.createTempDirectory("git-remote-default-branch-");
+        remoteWithSecondBranch(remote, "trunk", "main");
 
-        TestClone task = TestClone.builder()
+        var task = TestClone.builder()
             .id("clone-default-branch-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
             .build();
-        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
-        Path repoPath = Path.of(task.run(runContext).getDirectory());
+        var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        var repoPath = Path.of(task.run(runContext).getDirectory());
 
         // an earlier task in the same working directory leaves the repository on another branch
         try (Git git = Git.open(repoPath.toFile())) {
-            git.checkout().setCreateBranch(true).setName("feature").setStartPoint("origin/feature").call();
+            git.checkout().setCreateBranch(true).setName("main").setStartPoint("origin/main").call();
         }
 
         task.run(runContext);
 
         try (Git git = Git.open(repoPath.toFile())) {
-            assertThat(git.getRepository().getBranch(), is("main"));
+            assertThat(git.getRepository().getBranch(), is("trunk"));
         }
-        assertThat(Files.readString(repoPath.resolve("file.txt")).trim(), is("main"));
+        assertThat(Files.readString(repoPath.resolve("file.txt")).trim(), is("trunk"));
     }
 
     @Test
     void cloneCachedSingleBranchWithCommitOnAnotherBranch_shouldFetchAndCheckoutCommit() throws Exception {
-        Path remote = Files.createTempDirectory("git-remote-commit-other-branch-");
-        var developSha = remoteWithSecondBranch(remote, "develop");
+        var remote = Files.createTempDirectory("git-remote-commit-other-branch-");
+        var developSha = remoteWithSecondBranch(remote, "main", "develop");
 
-        TestClone seed = TestClone.builder()
+        var seed = TestClone.builder()
             .id("clone-commit-other-seed-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
@@ -1018,7 +1016,7 @@ class AbstractCloneTest {
             .build();
         seed.run(TestsUtils.mockRunContext(runContextFactory, seed, Map.of()));
 
-        TestClone task = TestClone.builder()
+        var task = TestClone.builder()
             .id("clone-commit-other-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
@@ -1027,9 +1025,9 @@ class AbstractCloneTest {
             .commit(Property.ofValue(developSha))
             .cache(Property.ofValue(true))
             .build();
-        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
 
-        Path repoPath = Path.of(task.run(runContext).getDirectory());
+        var repoPath = Path.of(task.run(runContext).getDirectory());
 
         try (Git git = Git.open(repoPath.toFile())) {
             assertThat(git.getRepository().getFullBranch(), is(developSha));
@@ -1039,17 +1037,17 @@ class AbstractCloneTest {
 
     @Test
     void cloneCachedUpdateFailureOnUnrestoredRepository_shouldKeepLocalCommits() throws Exception {
-        Path remote = Files.createTempDirectory("git-remote-local-work-");
-        remoteWithSecondBranch(remote, "other");
+        var remote = Files.createTempDirectory("git-remote-local-work-");
+        remoteWithSecondBranch(remote, "main", "other");
 
-        TestClone first = TestClone.builder()
+        var first = TestClone.builder()
             .id("clone-local-work-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
             .cache(Property.ofValue(true))
             .build();
-        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, first, Map.of());
-        Path repoPath = Path.of(first.run(runContext).getDirectory());
+        var runContext = TestsUtils.mockRunContext(runContextFactory, first, Map.of());
+        var repoPath = Path.of(first.run(runContext).getDirectory());
 
         // a script commits locally and leaves an uncommitted edit of the same file
         String localSha;
@@ -1061,7 +1059,7 @@ class AbstractCloneTest {
         }
 
         // checking out `other` conflicts with the dirty file, which is not a ref or transport error
-        TestClone second = TestClone.builder()
+        var second = TestClone.builder()
             .id("clone-local-work-" + IdUtils.create())
             .type(TestClone.class.getName())
             .url(Property.ofValue(remote.toUri().toString()))
@@ -1076,6 +1074,45 @@ class AbstractCloneTest {
             assertThat(git.getRepository().getObjectDatabase().has(git.getRepository().resolve(localSha)), is(true));
         }
         assertThat(Files.readString(repoPath.resolve("file.txt")).trim(), is("dirty"));
+    }
+
+    @Test
+    void cloneCachedUpdateFailureOnOrphanBranch_shouldKeepLocalCommits() throws Exception {
+        var remote = Files.createTempDirectory("git-remote-orphan-");
+        remoteWithSecondBranch(remote, "main", "other");
+
+        var first = TestClone.builder()
+            .id("clone-orphan-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(remote.toUri().toString()))
+            .cache(Property.ofValue(true))
+            .build();
+        var runContext = TestsUtils.mockRunContext(runContextFactory, first, Map.of());
+        var repoPath = Path.of(first.run(runContext).getDirectory());
+
+        // a script starts an unrelated history: HEAD is unborn until its first commit
+        String localSha;
+        try (Git git = Git.open(repoPath.toFile())) {
+            git.checkout().setOrphan(true).setName("orphan").call();
+            Files.writeString(repoPath.resolve("orphan.txt"), "local\n");
+            git.add().addFilepattern("orphan.txt").call();
+            localSha = git.commit().setMessage("local only").setSign(false).call().name();
+            git.checkout().setOrphan(true).setName("unborn").call();
+        }
+
+        var second = TestClone.builder()
+            .id("clone-orphan-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(remote.toUri().toString()))
+            .branch(Property.ofValue("does-not-exist"))
+            .cache(Property.ofValue(true))
+            .build();
+
+        assertThrows(Exception.class, () -> second.run(runContext));
+
+        try (Git git = Git.open(repoPath.toFile())) {
+            assertThat(git.getRepository().getObjectDatabase().has(ObjectId.fromString(localSha)), is(true));
+        }
     }
 
     @Test
