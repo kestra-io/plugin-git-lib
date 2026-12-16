@@ -1116,6 +1116,57 @@ class AbstractCloneTest {
     }
 
     @Test
+    void cloneCachedWithoutBranchOnRemoteWithoutHeadSymref_shouldKeepLocalHeadBranch() throws Exception {
+        var remote = Files.createTempDirectory("git-remote-no-symref-");
+        seedRemote(remote, "trunk");
+
+        var task = cachedClone("clone-no-symref", remote.toUri().toString());
+        var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        var repoPath = Path.of(task.run(runContext).getDirectory());
+
+        // a detached remote HEAD is advertised without a symref and there is no main or master branch
+        try (var git = Git.open(remote.toFile())) {
+            git.checkout().setName(git.getRepository().resolve("HEAD").name()).call();
+        }
+
+        task.run(runContext);
+
+        try (var git = Git.open(repoPath.toFile())) {
+            assertThat(git.getRepository().getBranch(), is("trunk"));
+        }
+    }
+
+    @Test
+    void cloneCachedCommitOnlyOnNonDefaultBranchWithoutBranch_shouldCheckoutCommit() throws Exception {
+        var remote = Files.createTempDirectory("git-remote-commit-no-branch-");
+        var developSha = remoteWithSecondBranch(remote, "main", "develop");
+
+        var seed = cachedClone("clone-commit-no-branch-seed", remote.toUri().toString());
+        var seedContext = TestsUtils.mockRunContext(runContextFactory, seed, Map.of());
+        seed.run(seedContext);
+
+        var task = TestClone.builder()
+            .id("clone-commit-no-branch-" + IdUtils.create())
+            .type(TestClone.class.getName())
+            .url(Property.ofValue(remote.toUri().toString()))
+            .commit(Property.ofValue(developSha))
+            .cache(Property.ofValue(true))
+            .build();
+
+        // cache restored in a fresh working directory
+        var repoPath = Path.of(task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of())).getDirectory());
+        try (var git = Git.open(repoPath.toFile())) {
+            assertThat(git.getRepository().getFullBranch(), is(developSha));
+        }
+
+        // .git already present in the same working directory
+        var present = Path.of(task.run(seedContext).getDirectory());
+        try (var git = Git.open(present.toFile())) {
+            assertThat(git.getRepository().getFullBranch(), is(developSha));
+        }
+    }
+
+    @Test
     void extractZipArchive_shouldHandleNonNormalizedTargetDirectory() throws Exception {
         var zip = new ByteArrayOutputStream();
         try (var zos = new ZipOutputStream(zip)) {

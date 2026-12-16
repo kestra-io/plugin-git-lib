@@ -627,15 +627,16 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
             } else {
                 var targetBranch = cloneOptions.branch();
                 if (targetBranch == null) {
-                    if (cacheRestored) {
-                        // JGit's clone never creates refs/remotes/origin/HEAD: the restored HEAD is the remote default branch
+                    // JGit's clone never creates refs/remotes/origin/HEAD: a restored HEAD is the remote default branch,
+                    // while a .git left by an earlier task only gets there when the remote does not name its default
+                    if (!cacheRestored) {
+                        targetBranch = remoteDefaultBranch(git, runContext, fetchResult);
+                    }
+                    if (targetBranch == null) {
                         var fullBranch = git.getRepository().getFullBranch();
                         if (fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)) {
                             targetBranch = fullBranch.substring(Constants.R_HEADS.length());
                         }
-                    } else {
-                        // the local HEAD belongs to whatever an earlier task left checked out, not to the remote
-                        targetBranch = remoteDefaultBranch(git, runContext, fetchResult);
                     }
                 }
 
