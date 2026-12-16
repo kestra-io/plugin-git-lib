@@ -46,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @KestraTest
-class CloneServiceTest {
+public class CloneServiceTest {
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -430,7 +430,7 @@ class CloneServiceTest {
         }
     }
 
-    static class GitHttpServer implements AutoCloseable {
+    public static class GitHttpServer implements AutoCloseable {
         private static final String LOOPBACK_HOST = "127.0.0.1";
 
         private final Server server;
@@ -438,7 +438,7 @@ class CloneServiceTest {
         private final String username;
         private final String password;
 
-        GitHttpServer(Repository repository, String username, String password) throws Exception {
+        public GitHttpServer(Repository repository, String username, String password) throws Exception {
             this.username = username;
             this.password = password;
 
@@ -487,13 +487,47 @@ class CloneServiceTest {
             this.port = connector.getLocalPort();
         }
 
-        String getUrl() {
+        public String getUrl() {
             return "http://" + LOOPBACK_HOST + ":" + port + "/repo.git";
         }
 
         @Override
         public void close() throws Exception {
             server.stop();
+        }
+    }
+
+    @Test
+    void failedFetchBeforeCheckout_shouldNotLogUserInfoOfTheRemote() throws Exception {
+        Path repoDir = Files.createTempDirectory("clone-service-redact-");
+        try (Git git = Git.init().setDirectory(repoDir.toFile()).call()) {
+            Files.writeString(repoDir.resolve("file.txt"), "hello\n");
+            git.add().addFilepattern("file.txt").call();
+            var commit = git.commit().setMessage("init").setSign(false).call();
+            git.tag().setName("v1.0.0").setAnnotated(false).call();
+
+            var config = git.getRepository().getConfig();
+            config.setString("remote", "origin", "url", "http://s3cr3t-token@localhost:1/org/repo.git");
+            config.save();
+
+            RunContext runContext = runContextFactory.of();
+            TestCloningTask gitTask = TestCloningTask.builder().build();
+            Logger logbackLogger = (Logger) runContext.logger();
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logbackLogger.addAppender(appender);
+
+            try {
+                CloneService.checkoutCommit(runContext, gitTask, git, commit.name(), logbackLogger, false);
+                CloneService.checkoutTag(runContext, gitTask, git, "v1.0.0", logbackLogger, false);
+            } finally {
+                logbackLogger.detachAppender(appender);
+            }
+
+            var messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(messages.stream().anyMatch(m -> m.contains("Fetch before checkout failed")), is(true));
+            assertThat(messages.stream().anyMatch(m -> m.contains("Fetch before tag checkout failed")), is(true));
+            assertThat(messages.stream().anyMatch(m -> m.contains("s3cr3t-token")), is(false));
         }
     }
 
