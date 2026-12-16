@@ -960,7 +960,7 @@ class AbstractCloneTest {
 
     // default branch plus a second one, each with its own file.txt; returns the tip SHA of the second
     private static String remoteWithSecondBranch(Path remote, String defaultBranch, String branch) throws Exception {
-        try (Git git = Git.init().setDirectory(remote.toFile()).setInitialBranch(defaultBranch).call()) {
+        try (var git = Git.init().setDirectory(remote.toFile()).setInitialBranch(defaultBranch).call()) {
             Files.writeString(remote.resolve("file.txt"), defaultBranch + "\n");
             git.add().addFilepattern("file.txt").call();
             git.commit().setMessage(defaultBranch).setSign(false).call();
@@ -989,13 +989,13 @@ class AbstractCloneTest {
         var repoPath = Path.of(task.run(runContext).getDirectory());
 
         // an earlier task in the same working directory leaves the repository on another branch
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             git.checkout().setCreateBranch(true).setName("main").setStartPoint("origin/main").call();
         }
 
         task.run(runContext);
 
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             assertThat(git.getRepository().getBranch(), is("trunk"));
         }
         assertThat(Files.readString(repoPath.resolve("file.txt")).trim(), is("trunk"));
@@ -1029,7 +1029,7 @@ class AbstractCloneTest {
 
         var repoPath = Path.of(task.run(runContext).getDirectory());
 
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             assertThat(git.getRepository().getFullBranch(), is(developSha));
         }
         assertThat(Files.readString(repoPath.resolve("file.txt")).trim(), is("develop"));
@@ -1051,7 +1051,7 @@ class AbstractCloneTest {
 
         // a script commits locally and leaves an uncommitted edit of the same file
         String localSha;
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             Files.writeString(repoPath.resolve("file.txt"), "local\n");
             git.add().addFilepattern("file.txt").call();
             localSha = git.commit().setMessage("local only").setSign(false).call().name();
@@ -1069,7 +1069,7 @@ class AbstractCloneTest {
 
         assertThrows(Exception.class, () -> second.run(runContext));
 
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             assertThat(git.getRepository().resolve(localSha), is(notNullValue()));
             assertThat(git.getRepository().getObjectDatabase().has(git.getRepository().resolve(localSha)), is(true));
         }
@@ -1092,7 +1092,7 @@ class AbstractCloneTest {
 
         // a script starts an unrelated history: HEAD is unborn until its first commit
         String localSha;
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             git.checkout().setOrphan(true).setName("orphan").call();
             Files.writeString(repoPath.resolve("orphan.txt"), "local\n");
             git.add().addFilepattern("orphan.txt").call();
@@ -1110,7 +1110,7 @@ class AbstractCloneTest {
 
         assertThrows(Exception.class, () -> second.run(runContext));
 
-        try (Git git = Git.open(repoPath.toFile())) {
+        try (var git = Git.open(repoPath.toFile())) {
             assertThat(git.getRepository().getObjectDatabase().has(ObjectId.fromString(localSha)), is(true));
         }
     }
