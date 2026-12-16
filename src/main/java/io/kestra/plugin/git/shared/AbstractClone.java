@@ -189,13 +189,17 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
 
         if (rCache && isGitRepository(path)) {
             try {
-                var updateResult = updateRepository(runContext, path, rUrl, cloneOptions, rDepth);
+                var updateResult = updateRepository(runContext, path, rUrl, cloneOptions, rDepth, cacheRestored);
                 resultDirectory = updateResult.directory();
                 repositoryUpdated = updateResult.updated();
             } catch (Exception e) {
                 // a missing ref or a transport failure does not mean the repository is corrupt:
                 // keep the valid cache entry and surface the error instead of re-cloning
                 if (isValidGitRepository(path) && isNotRepositoryCorruption(e)) {
+                    throw e;
+                }
+                // a .git that this run did not restore may hold local-only commits: only a corrupt one is discarded
+                if (!cacheRestored && isValidGitRepository(path) && !hasCorruptObjects(e)) {
                     throw e;
                 }
                 // JGit messages embed the remote URI with its userinfo, so never log the throwable itself
@@ -514,7 +518,8 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         Path path,
         String rUrl,
         CloneOptions cloneOptions,
-        Integer rDepth) throws Exception {
+        Integer rDepth,
+        boolean cacheRestored) throws Exception {
         var logger = runContext.logger();
         logger.info("Existing Git repository found at '{}', fetching latest changes from '{}'", path, stripUserInfo(rUrl));
 
@@ -581,6 +586,17 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
                     updated = true;
                     target = git.getRepository().resolve(rSha);
                 }
+                if (target == null || !git.getRepository().getObjectDatabase().has(target)) {
+                    // the update fetch may have been limited to a single branch: the SHA can live on another one
+                    var allHeads = new ArrayList<>(List.of(new RefSpec("+refs/heads/*:refs/remotes/origin/*")));
+                    var fetchAll = git.fetch().setRemote("origin").setRefSpecs(allHeads);
+                    if (cloneOptions.noTags()) {
+                        fetchAll.setTagOpt(TagOpt.NO_TAGS);
+                    }
+                    authentified(fetchAll, runContext).call();
+                    updated = true;
+                    target = git.getRepository().resolve(rSha);
+                }
                 // an unknown SHA is a user error: fail before the checkout so it is not taken for a corrupt cache
                 if (target == null || !git.getRepository().getObjectDatabase().has(target)) {
                     throw new IllegalArgumentException("commit not found: '" + rSha + "' does not exist in repository, check the 'commit' property");
@@ -611,10 +627,15 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
             } else {
                 var targetBranch = cloneOptions.branch();
                 if (targetBranch == null) {
-                    // JGit's clone never creates refs/remotes/origin/HEAD: the restored HEAD is the remote default branch
-                    var fullBranch = git.getRepository().getFullBranch();
-                    if (fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)) {
-                        targetBranch = fullBranch.substring(Constants.R_HEADS.length());
+                    if (cacheRestored) {
+                        // JGit's clone never creates refs/remotes/origin/HEAD: the restored HEAD is the remote default branch
+                        var fullBranch = git.getRepository().getFullBranch();
+                        if (fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)) {
+                            targetBranch = fullBranch.substring(Constants.R_HEADS.length());
+                        }
+                    } else {
+                        // the local HEAD belongs to whatever an earlier task left checked out, not to the remote
+                        targetBranch = remoteDefaultBranch(git, runContext);
                     }
                 }
 
@@ -666,6 +687,18 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
 
             return new UpdateResult(git.getRepository().getDirectory().getParent(), updated);
         }
+    }
+
+    private String remoteDefaultBranch(Git git, RunContext runContext) {
+        try {
+            var head = authentified(git.lsRemote().setRemote("origin"), runContext).callAsMap().get(Constants.HEAD);
+            if (head != null && head.isSymbolic() && head.getTarget().getName().startsWith(Constants.R_HEADS)) {
+                return head.getTarget().getName().substring(Constants.R_HEADS.length());
+            }
+        } catch (Exception e) {
+            runContext.logger().debug("Could not resolve the remote default branch, falling back to main/master", e);
+        }
+        return null;
     }
 
     private record UpdateResult(String directory, boolean updated) {
@@ -735,13 +768,20 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
         }
     }
 
+    private static boolean hasCorruptObjects(Throwable e) {
+        for (var cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof MissingObjectException || cause instanceof CorruptObjectException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isNotRepositoryCorruption(Throwable e) {
         // JGit wraps missing or corrupt local objects hit during a fetch in a TransportException:
         // those are repository failures, so check them first
-        for (var cause = e; cause != null; cause = cause.getCause()) {
-            if (cause instanceof MissingObjectException || cause instanceof CorruptObjectException) {
-                return false;
-            }
+        if (hasCorruptObjects(e)) {
+            return false;
         }
         for (var cause = e; cause != null; cause = cause.getCause()) {
             if (
