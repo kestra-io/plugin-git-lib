@@ -2,6 +2,7 @@ package io.kestra.plugin.git.shared;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -556,7 +557,7 @@ class AbstractCloneTest {
         seed.run(seedContext);
 
         String objectId = AbstractClone.computeCacheObjectId(remote.toUri().toString(), null);
-        assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
+        assertThat(hasCacheEntry(seedContext, objectId), is(true));
 
         TestClone task = TestClone.builder()
             .id("clone-missing-tag-" + IdUtils.create())
@@ -643,8 +644,7 @@ class AbstractCloneTest {
 
         // Verify cache file was stored in internal storage
         String objectId = AbstractClone.computeCacheObjectId(remote.toUri().toString(), null);
-        var cacheFile1 = runContext1.storage().getCacheFile("git-cache", objectId, null);
-        assertThat("Cache file should exist in storage after first clone", cacheFile1.isPresent(), is(true));
+        assertThat("Cache file should exist in storage after first clone", hasCacheEntry(runContext1, objectId), is(true));
 
         // Add second commit to remote
         try (Git git = Git.open(remote.toFile())) {
@@ -729,8 +729,7 @@ class AbstractCloneTest {
         assertThat(Files.readString(repoPath.resolve("file1.txt")).trim(), is("first"));
 
         // Verify corrupted cache was replaced by a valid cache
-        var newCache = runContext.storage().getCacheFile("git-cache", objectId, null);
-        assertThat(newCache.isPresent(), is(true));
+        assertThat(hasCacheEntry(runContext, objectId), is(true));
     }
 
     @Test
@@ -1046,6 +1045,53 @@ class AbstractCloneTest {
     }
 
     @Test
+    void cloneCachedFallback_shouldNotLogCredentialsFromUrlOrError() throws Exception {
+        Path remote = Files.createTempDirectory("git-remote-fallback-secret-");
+        seedRemote(remote, "main");
+        try (var origin = Git.open(remote.toFile()); var server = new GitHttpServer(origin.getRepository(), "gituser", "s3cr3t-token")) {
+            var cleanUrl = server.getUrl();
+            var url = cleanUrl.replace("://", "://gituser:s3cr3t-token@");
+
+            var seed = cachedClone("clone-fallback-secret-seed", url);
+            var seedContext = TestsUtils.mockRunContext(runContextFactory, seed, Map.of());
+            seed.run(seedContext);
+            var objectId = AbstractClone.computeCacheObjectId(url, null);
+
+            // Strip every object but keep the refs, then add a remote commit so the fetch hits the missing objects
+            Path unpackDir = Files.createTempDirectory("git-unpack-fallback-secret-");
+            try (var is = seedContext.storage().getCacheFile("git-cache", objectId, null).orElseThrow()) {
+                AbstractClone.extractZipArchive(is, unpackDir);
+            }
+            try (var stream = Files.walk(unpackDir.resolve("objects"))) {
+                for (var file : stream.filter(Files::isRegularFile).toList()) {
+                    Files.delete(file);
+                }
+            }
+            Path degradedZip = Files.createTempFile("git-fallback-secret-", ".zip");
+            AbstractClone.createZipArchive(unpackDir, degradedZip);
+            seedContext.storage().putCacheFile(degradedZip.toFile(), "git-cache", objectId);
+
+            Files.writeString(remote.resolve("file2.txt"), "second\n");
+            origin.add().addFilepattern("file2.txt").call();
+            origin.commit().setMessage("second").setSign(false).call();
+
+            List<LogEntry> logs = new CopyOnWriteArrayList<>();
+            logQueue.addListener(logs::add);
+
+            var task = cachedClone("clone-fallback-secret", url);
+            task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
+
+            var warnings = TestsUtils.awaitLogs(logs, e -> e.getMessage() != null && e.getMessage().contains("falling back to normal clone"), 1);
+            assertThat("Expected the cached fallback warning", warnings.isEmpty(), is(false));
+            assertThat(warnings.getFirst().getMessage(), containsString(cleanUrl));
+            assertThat(
+                logs.stream().map(LogEntry::getMessage).filter(m -> m != null && m.contains("s3cr3t-token")).toList(),
+                is(empty())
+            );
+        }
+    }
+
+    @Test
     void cloneFailure_shouldNotLogCredentialsFromUrl() {
         List<LogEntry> logs = new CopyOnWriteArrayList<>();
         logQueue.addListener(logs::add);
@@ -1120,6 +1166,15 @@ class AbstractCloneTest {
         assertThat(Files.readString(unpacked.resolve("config")), not(containsString("cache-leak-secret")));
         // the working copy keeps its header for later use in the same run
         assertThat(Files.readString(Path.of(out.getDirectory()).resolve(".git/config")), containsString("cache-leak-secret"));
+    }
+
+    private static boolean hasCacheEntry(RunContext runContext, String objectId) throws IOException {
+        var cache = runContext.storage().getCacheFile("git-cache", objectId, null);
+        if (cache.isEmpty()) {
+            return false;
+        }
+        cache.get().close();
+        return true;
     }
 
     private static void seedRemote(Path remote, String initialBranch) throws Exception {
@@ -1201,7 +1256,7 @@ class AbstractCloneTest {
         var seedContext = TestsUtils.mockRunContext(runContextFactory, seed, Map.of());
         seed.run(seedContext);
         var objectId = AbstractClone.computeCacheObjectId(url, null);
-        assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
+        assertThat(hasCacheEntry(seedContext, objectId), is(true));
 
         var task = TestClone.builder()
             .id("clone-unknown-sha-" + IdUtils.create())
