@@ -14,13 +14,22 @@ import org.eclipse.jgit.transport.TransportHttp;
 public class TaskTransportConfigCallback implements TransportConfigCallback {
     private final SshTransportConfigCallback ssh;
     private final TrustManager[] trustManagers;
+    private final HttpSettings httpSettings;
 
     /**
      * @param ssh           applied to {@link SshTransport}; may be null
      * @param trustManagers applied to {@link TransportHttp}; may be null
      */
     public TaskTransportConfigCallback(SshTransportConfigCallback ssh, TrustManager[] trustManagers) {
+        this(ssh, trustManagers, HttpSettings.NONE);
+    }
+
+    /**
+     * @param httpSettings {@code noProxy} and timeouts applied to {@link TransportHttp}
+     */
+    public TaskTransportConfigCallback(SshTransportConfigCallback ssh, TrustManager[] trustManagers, HttpSettings httpSettings) {
         this.ssh = ssh;
+        this.httpSettings = httpSettings == null ? HttpSettings.NONE : httpSettings;
         this.trustManagers = trustManagers == null ? null : trustManagers.clone();
     }
 
@@ -28,12 +37,22 @@ public class TaskTransportConfigCallback implements TransportConfigCallback {
     public void configure(Transport transport) {
         if (transport instanceof SshTransport && ssh != null) {
             ssh.configure(transport);
-        } else if (transport instanceof TransportHttp http && trustManagers != null) {
+        } else if (transport instanceof TransportHttp http) {
             // Wrap the transport's own factory (captured at Transport.open), not the JVM-global one, which another
             // task on the same worker may have reconfigured since.
-            http.setHttpConnectionFactory(
-                new TrustedCaHttpConnectionFactory(http.getHttpConnectionFactory(), trustManagers)
-            );
+            var factory = http.getHttpConnectionFactory();
+            if (!httpSettings.isDefault()) {
+                factory = new TaskHttpConnectionFactory(factory, httpSettings);
+            }
+            if (trustManagers != null) {
+                factory = new TrustedCaHttpConnectionFactory(factory, trustManagers);
+            }
+            http.setHttpConnectionFactory(factory);
+            if (httpSettings.hasTimeout()) {
+                // -1 makes TransportHttp keep the factory's millisecond timeouts instead of resetting them to
+                // the command's timeout (seconds, default 0 = no limit).
+                http.setTimeout(-1);
+            }
         }
     }
 }

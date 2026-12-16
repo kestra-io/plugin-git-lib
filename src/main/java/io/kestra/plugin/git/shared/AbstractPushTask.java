@@ -436,8 +436,6 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
 
     @SuppressWarnings("unchecked")
     public O run(RunContext runContext) throws Exception {
-        configureHttpTransport(runContext);
-
         GitService gitService = new GitService(this);
 
         gitService.namespaceAccessGuard(runContext, this.fetchedNamespace());

@@ -86,6 +86,7 @@ public final class TestTasks {
         }
 
         @Override
+        @SuppressWarnings("removal")
         protected boolean alwaysConfigureHttpTransport() {
             return false;
         }

@@ -151,6 +151,27 @@ class TrustedCaGitTransportTest {
 
     @ParameterizedTest
     @MethodSource("factories")
+    void trustedCaComposesWithNoProxyAndTimeouts(org.eclipse.jgit.transport.http.HttpConnectionFactory factory) throws Exception {
+        HttpTransport.setConnectionFactory(factory);
+        var keyStore = TlsTestSupport.selfSignedKeyStore(tempDir.resolve("server.p12"));
+        var url = serve(keyStore).url();
+        var task = TestCloningTask.builder()
+            .id("clone-" + IdUtils.create())
+            .type(TestCloningTask.class.getName())
+            .url(Property.ofValue("https://unused"))
+            .auth(AbstractCloningTask.Auth.builder().auto(Property.ofValue(false)).build())
+            .trustedCaPemPath(Property.ofValue(pemOf(keyStore, "ca.pem")))
+            .noProxy(Property.ofValue(true))
+            .connectTimeout(Property.ofValue(5000))
+            .readTimeout(Property.ofValue(5000))
+            .build();
+
+        assertThat(lsRemote(task, url) > 0, is(true));
+        clone(task, url, "clone");
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
     void lsRemoteAndClone_failTheHandshakeWithoutThePem(org.eclipse.jgit.transport.http.HttpConnectionFactory factory) throws Exception {
         HttpTransport.setConnectionFactory(factory);
         var url = serve(TlsTestSupport.selfSignedKeyStore(tempDir.resolve("server.p12"))).url();
@@ -201,10 +222,9 @@ class TrustedCaGitTransportTest {
             .noProxy(Property.ofValue(true))
             .build();
         var runContext = runContext(task);
-        task.configureHttpTransport(runContext);
 
         var proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 1));
-        var delegate = HttpTransport.getConnectionFactory();
+        var delegate = new HttpClientConnectionFactory();
         var seenProxy = new AtomicReference<Proxy>();
         var created = new AtomicReference<HttpConnection>();
         var recording = new org.eclipse.jgit.transport.http.HttpConnectionFactory() {

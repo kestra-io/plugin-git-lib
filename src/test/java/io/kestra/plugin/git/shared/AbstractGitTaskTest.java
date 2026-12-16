@@ -26,7 +26,6 @@ import jakarta.inject.Inject;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
 @KestraTest
@@ -122,7 +121,10 @@ class AbstractGitTaskTest {
     }
 
     private static Object readSshCallbackField(TransportCommand<?, ?> command, String name) throws Exception {
-        Object callback = readField(command, "transportConfigCallback");
+        Object composite = readField(command, "transportConfigCallback");
+        Field sshField = composite.getClass().getDeclaredField("ssh");
+        sshField.setAccessible(true);
+        Object callback = sshField.get(composite);
         Field field = callback.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.get(callback);
@@ -149,91 +151,17 @@ class AbstractGitTaskTest {
         }
     }
 
-    /**
-     * OSS installs the JVM-global connection factory unconditionally — even with {@code noProxy}/{@code connectTimeout}
-     * /{@code readTimeout} all unset — so its 10s/60s connect/read timeout defaults always apply to a clone/push/sync.
-     * This is the pre-extraction OSS behavior the {@code alwaysConfigureHttpTransport()} hook preserves.
-     */
     @Test
-    void configureHttpTransport_installsAFactoryByDefaultForOss() throws Exception {
+    @SuppressWarnings("removal")
+    void configureHttpTransport_isADeprecatedNoOpThatLeavesTheGlobalFactoryAlone() throws Exception {
         HttpConnectionFactory before = HttpTransport.getConnectionFactory();
         try {
-            var task = TestCloningTask.builder().build();
-
-            task.configureHttpTransport(runContextFactory.of());
-
-            assertThat(HttpTransport.getConnectionFactory(), is(not(before)));
-        } finally {
-            HttpTransport.setConnectionFactory(before);
-        }
-    }
-
-    /**
-     * An edition that overrides {@code alwaysConfigureHttpTransport()} to {@code false} (the Enterprise Edition) must
-     * not mutate the JVM-global connection factory when {@code noProxy}/{@code connectTimeout}/{@code readTimeout} are
-     * all unset, so it never affects an unrelated task running concurrently in the same JVM.
-     */
-    @Test
-    void configureHttpTransport_isNoOpWhenNothingIsConfiguredAndTheEditionOptsOut() throws Exception {
-        HttpConnectionFactory before = HttpTransport.getConnectionFactory();
-        try {
-            var task = TestEeCloningTask.builder().build();
-
-            task.configureHttpTransport(runContextFactory.of());
+            TestCloningTask.builder().noProxy(Property.ofValue(true)).connectTimeout(Property.ofValue(5000)).build()
+                .configureHttpTransport(runContextFactory.of());
+            TestEeCloningTask.builder().readTimeout(Property.ofValue(5000)).build()
+                .configureHttpTransport(runContextFactory.of());
 
             assertThat(HttpTransport.getConnectionFactory(), is(before));
-        } finally {
-            HttpTransport.setConnectionFactory(before);
-        }
-    }
-
-    /**
-     * Even an edition that opts out of the unconditional install still installs the factory once a proxy/timeout is
-     * explicitly configured.
-     */
-    @Test
-    void configureHttpTransport_installsAFactoryForAnOptedOutEditionWhenConnectTimeoutIsSet() throws Exception {
-        HttpConnectionFactory before = HttpTransport.getConnectionFactory();
-        try {
-            var task = TestEeCloningTask.builder()
-                .connectTimeout(Property.ofValue(5000))
-                .build();
-
-            task.configureHttpTransport(runContextFactory.of());
-
-            assertThat(HttpTransport.getConnectionFactory(), is(not(before)));
-        } finally {
-            HttpTransport.setConnectionFactory(before);
-        }
-    }
-
-    @Test
-    void configureHttpTransport_installsAFactoryWhenNoProxyIsSet() throws Exception {
-        HttpConnectionFactory before = HttpTransport.getConnectionFactory();
-        try {
-            var task = TestCloningTask.builder()
-                .noProxy(Property.ofValue(true))
-                .build();
-
-            task.configureHttpTransport(runContextFactory.of());
-
-            assertThat(HttpTransport.getConnectionFactory(), is(not(before)));
-        } finally {
-            HttpTransport.setConnectionFactory(before);
-        }
-    }
-
-    @Test
-    void configureHttpTransport_installsAFactoryWhenConnectTimeoutIsSet() throws Exception {
-        HttpConnectionFactory before = HttpTransport.getConnectionFactory();
-        try {
-            var task = TestCloningTask.builder()
-                .connectTimeout(Property.ofValue(5000))
-                .build();
-
-            task.configureHttpTransport(runContextFactory.of());
-
-            assertThat(HttpTransport.getConnectionFactory(), is(not(before)));
         } finally {
             HttpTransport.setConnectionFactory(before);
         }
