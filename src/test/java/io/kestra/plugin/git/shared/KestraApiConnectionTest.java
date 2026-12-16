@@ -50,7 +50,7 @@ class KestraApiConnectionTest {
     private static final String SDK_DEFAULT_URL = "https://sdk-default.example.com";
     private static final String NO_CREDENTIALS_MESSAGE = "No Kestra API credentials found for this task. Set the `auth` property of the task, "
         + "or set default SDK credentials on the namespace or the tenant (Enterprise Edition) or with the `kestra.tasks.sdk.authentication` "
-        + "configuration properties. To call a Kestra API that requires no authentication, set `auth.auto` to false. "
+        + "configuration properties. To call a Kestra API that requires no authentication, set `auth.auto` to false and set `kestraUrl` to that API. "
         + "See https://kestra.io/docs/configuration/sdk-credentials";
 
     @Inject
@@ -62,9 +62,13 @@ class KestraApiConnectionTest {
      * port. Swapping the SDK on the run context keeps the whole suite on a single context.
      */
     private RunContext runContextWithSdkUrl(Task task, String url) throws Exception {
+        return runContextWithSdkAuth(task, new SDK.Auth(Optional.of(url), Optional.empty(), Optional.empty(), Optional.empty()));
+    }
+
+    private RunContext runContextWithSdkAuth(Task task, SDK.Auth defaultAuth) throws Exception {
         RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
 
-        SDK sdk = () -> Optional.of(new SDK.Auth(Optional.of(url), Optional.empty(), Optional.empty(), Optional.empty()));
+        SDK sdk = () -> Optional.of(defaultAuth);
         Field sdkField = runContext.getClass().getDeclaredField("sdk");
         sdkField.setAccessible(true);
         sdkField.set(runContext, sdk);
@@ -95,14 +99,7 @@ class KestraApiConnectionTest {
      * username/password pair and an API token, to assert which one wins.
      */
     private RunContext runContextWithSdkBasicAndTokenAuth(Task task, String username, String password, String apiToken) throws Exception {
-        RunContext runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
-
-        SDK sdk = () -> Optional.of(new SDK.Auth(Optional.empty(), Optional.of(apiToken), Optional.of(username), Optional.of(password)));
-        Field sdkField = runContext.getClass().getDeclaredField("sdk");
-        sdkField.setAccessible(true);
-        sdkField.set(runContext, sdk);
-
-        return runContext;
+        return runContextWithSdkAuth(task, new SDK.Auth(Optional.empty(), Optional.of(apiToken), Optional.of(username), Optional.of(password)));
     }
 
     private static TestCloningTask.TestCloningTaskBuilder<?, ?> cloningTask() {
@@ -175,6 +172,42 @@ class KestraApiConnectionTest {
         var e = assertThrows(IllegalArgumentException.class, () -> task.kestraClient(runContext));
 
         assertThat(e.getMessage(), is(NO_CREDENTIALS_MESSAGE));
+    }
+
+    @Test
+    void cloningTask_failsWhenTheDefaultSdkApiTokenIsBlank() throws Exception {
+        var task = cloningTask().build();
+        var runContext = runContextWithSdkAuth(task, new SDK.Auth(Optional.of(SDK_DEFAULT_URL), Optional.of(""), Optional.empty(), Optional.empty()));
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.kestraClient(runContext));
+
+        assertThat(e.getMessage(), is(NO_CREDENTIALS_MESSAGE));
+    }
+
+    @Test
+    void shouldFailWhenTheDefaultSdkApiTokenIsBlank() throws Exception {
+        var task = TestKestraTask.builder()
+            .id("kestraTask")
+            .type(TestKestraTask.class.getName())
+            .auth(AbstractKestraTask.Auth.builder().build())
+            .build();
+        var runContext = runContextWithSdkAuth(task, new SDK.Auth(Optional.of(SDK_DEFAULT_URL), Optional.of("  "), Optional.empty(), Optional.empty()));
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.kestraClient(runContext));
+
+        assertThat(e.getMessage(), is(NO_CREDENTIALS_MESSAGE));
+    }
+
+    @Test
+    void shouldFallBackToBasicAuthWhenTheDefaultSdkApiTokenIsBlank() throws Exception {
+        var task = TestKestraTask.builder()
+            .id("kestraTask")
+            .type(TestKestraTask.class.getName())
+            .auth(AbstractKestraTask.Auth.builder().build())
+            .build();
+        var runContext = runContextWithSdkBasicAndTokenAuth(task, "default-user", "default-pass", "");
+
+        assertThat(authorizationHeader(task.kestraClient(runContext)), startsWith("Basic "));
     }
 
     /**

@@ -32,7 +32,7 @@ final class KestraApiConnection {
     private static final String URL_TEMPLATE = "{{ kestra.url }}";
     private static final String NO_AUTH_MESSAGE = "No Kestra API credentials found for this task. Set the `auth` property of the task, " +
         "or set default SDK credentials on the namespace or the tenant (Enterprise Edition) or with the `kestra.tasks.sdk.authentication` " +
-        "configuration properties. To call a Kestra API that requires no authentication, set `auth.auto` to false. " +
+        "configuration properties. To call a Kestra API that requires no authentication, set `auth.auto` to false and set `kestraUrl` to that API. " +
         "See https://kestra.io/docs/configuration/sdk-credentials";
 
     private final String url;
@@ -80,7 +80,7 @@ final class KestraApiConnection {
      * <p>The fourth combination — {@code auth.auto} on, no credential on the task, and nothing configured for the
      * instance to fall back on — is a configuration error rather than a scenario. Both families then fail with
      * {@link #NO_AUTH_MESSAGE} instead of quietly calling unauthenticated, since nothing in the flow said that was
-     * the intent. A default SDK authentication that carries only a URL counts as nothing configured.
+     * the intent. A default SDK authentication that carries only a URL, or a blank API token, counts as nothing configured.
      *
      * <p>{@code family} carries the two ways the two hierarchies have always differed and must keep differing
      * (see {@link KestraTaskFamily}): which credential wins in the default SDK authentication when it carries both
@@ -120,11 +120,12 @@ final class KestraApiConnection {
 
         Optional<SDK.Auth> autoAuth = connection.defaultAuth();
         if (autoAuth.isPresent()) {
+            Optional<String> defaultApiToken = autoAuth.get().apiToken().filter(Predicate.not(String::isBlank));
             // The order below is the only difference between the two families' default-auth resolution: restoring
             // the pre-extraction precedence for each is the entire point of this branch (see KestraTaskFamily).
             if (family == KestraTaskFamily.KESTRA_API) {
-                if (autoAuth.get().apiToken().isPresent()) {
-                    return builder.tokenAuth(autoAuth.get().apiToken().get()).build();
+                if (defaultApiToken.isPresent()) {
+                    return builder.tokenAuth(defaultApiToken.get()).build();
                 }
                 if (autoAuth.get().username().isPresent() && autoAuth.get().password().isPresent()) {
                     return builder.basicAuth(autoAuth.get().username().get(), autoAuth.get().password().get()).build();
@@ -133,8 +134,8 @@ final class KestraApiConnection {
                 if (autoAuth.get().username().isPresent() && autoAuth.get().password().isPresent()) {
                     return builder.basicAuth(autoAuth.get().username().get(), autoAuth.get().password().get()).build();
                 }
-                if (autoAuth.get().apiToken().isPresent()) {
-                    return builder.tokenAuth(autoAuth.get().apiToken().get()).build();
+                if (defaultApiToken.isPresent()) {
+                    return builder.tokenAuth(defaultApiToken.get()).build();
                 }
             }
         }

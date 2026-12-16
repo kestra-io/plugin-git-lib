@@ -59,6 +59,15 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
         return KestraApiConnection.explainApiError(runContext, kestraUrl, auth, error);
     }
 
+    /**
+     * @deprecated Ignored: {@link #kestraClient(RunContext)} now always fails when no credential resolves and
+     * {@code auth.auto} is on. Remove any override; this method will be deleted in the next minor release.
+     */
+    @Deprecated(forRemoval = true)
+    protected boolean requireKestraAuthentication() {
+        return true;
+    }
+
     protected List<String> descendantNamespaces(RunContext runContext, String tenantId, String namespace) throws IllegalVariableEvaluationException, ApiException {
         var client = kestraClient(runContext);
         List<String> out = new ArrayList<>();
@@ -127,7 +136,7 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
                 - Set `kestra.tasks.sdk.authentication.api-token` for API token auth
                 - Set `kestra.tasks.sdk.authentication.username` and `kestra.tasks.sdk.authentication.password` for HTTP Basic auth
                 The Enterprise Edition also allows an administrator to set these defaults at the namespace or the tenant level.
-                Set this to `false` without any credentials to call a Kestra API that requires no authentication."""
+                Set this to `false` without any credentials to call a Kestra API that requires no authentication. Turning it off also ignores the default URL, so set `kestraUrl` as well."""
         )
         @Builder.Default
         @PluginProperty(group = "advanced")
