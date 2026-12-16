@@ -51,7 +51,7 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
     protected Auth auth;
 
     protected KestraClient kestraClient(RunContext runContext) throws IllegalVariableEvaluationException {
-        return KestraApiConnection.buildClient(runContext, kestraUrl, auth, requireKestraAuthentication(), KestraTaskFamily.CLONING, trustedCaSslContext(runContext).orElse(null));
+        return KestraApiConnection.buildClient(runContext, kestraUrl, auth, KestraTaskFamily.CLONING, trustedCaSslContext(runContext).orElse(null));
     }
 
     /** Call from the catch block of a Kestra API call, as {@code throw explainKestraApiError(runContext, e)}: explains an untrusted server certificate, and returns {@code error} unchanged otherwise. */
@@ -60,22 +60,12 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
     }
 
     /**
-     * Whether {@link #kestraClient(RunContext)} must throw when no authentication method resolves, instead of
-     * returning an unauthenticated client.
-     *
-     * <p>Defaults to {@code false}: some existing OSS flows point {@code Clone}/{@code Push*}/{@code Sync*}/
-     * {@code NamespaceSync} at a Kestra API that does not require authentication and rely on the unauthenticated
-     * fallback (several OSS test suites do the same). A task family that must never silently proceed
-     * unauthenticated — e.g. the Enterprise Edition's {@code NamespaceSync}, which manages namespace contents —
-     * overrides this to {@code true} instead of relying on the lenient OSS-oriented default.
-     *
-     * <p>"Silently" is the operative word: this only covers the case where the task said nothing about
-     * credentials. Setting {@code auth.auto} to {@code false} without any credential is an explicit statement
-     * that the target API needs none, and still yields an unauthenticated client here (see
-     * {@link KestraApiConnection#buildClient}).
+     * @deprecated Ignored: {@link #kestraClient(RunContext)} now always fails when no credential resolves and
+     * {@code auth.auto} is on. Remove any override; this method will be deleted in the next minor release.
      */
+    @Deprecated(forRemoval = true)
     protected boolean requireKestraAuthentication() {
-        return false;
+        return true;
     }
 
     protected List<String> descendantNamespaces(RunContext runContext, String tenantId, String namespace) throws IllegalVariableEvaluationException, ApiException {
@@ -146,7 +136,7 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
                 - Set `kestra.tasks.sdk.authentication.api-token` for API token auth
                 - Set `kestra.tasks.sdk.authentication.username` and `kestra.tasks.sdk.authentication.password` for HTTP Basic auth
                 The Enterprise Edition also allows an administrator to set these defaults at the namespace or the tenant level.
-                Set this to `false` without any credentials to call a Kestra API that requires no authentication."""
+                Set this to `false` without any credentials to call a Kestra API that requires no authentication. Turning it off also ignores the default URL, so set `kestraUrl` as well."""
         )
         @Builder.Default
         @PluginProperty(group = "advanced")

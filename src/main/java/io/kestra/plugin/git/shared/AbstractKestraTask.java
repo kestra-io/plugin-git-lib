@@ -40,7 +40,7 @@ public abstract class AbstractKestraTask extends AbstractGitTask {
     private Auth auth;
 
     protected KestraClient kestraClient(RunContext runContext) throws IllegalVariableEvaluationException {
-        return KestraApiConnection.buildClient(runContext, kestraUrl, auth, true, KestraTaskFamily.KESTRA_API, trustedCaSslContext(runContext).orElse(null));
+        return KestraApiConnection.buildClient(runContext, kestraUrl, auth, KestraTaskFamily.KESTRA_API, trustedCaSslContext(runContext).orElse(null));
     }
 
     /** Call from the catch block of a Kestra API call, as {@code throw explainKestraApiError(runContext, e)}: explains an untrusted server certificate, and returns {@code error} unchanged otherwise. */
@@ -76,7 +76,7 @@ public abstract class AbstractKestraTask extends AbstractGitTask {
                 - Set `kestra.tasks.sdk.authentication.api-token` to use an API token
                 - Set `kestra.tasks.sdk.authentication.username` and `kestra.tasks.sdk.authentication.password` for HTTP basic authentication
                 The Enterprise edition also provides setting a default configuration at the Namespace of Tenant level by an administrator.
-                Set this to `false` without any credentials to call a Kestra API that requires no authentication."""
+                Set this to `false` without any credentials to call a Kestra API that requires no authentication. Turning it off also ignores the default URL, so set `kestraUrl` as well."""
         )
         @Builder.Default
         @PluginProperty(group = "advanced")

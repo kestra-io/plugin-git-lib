@@ -30,9 +30,10 @@ final class KestraApiConnection {
     private static final String DEFAULT_URL = "http://localhost:8080";
     private static final String UNPRINTABLE_URL = "the configured URL";
     private static final String URL_TEMPLATE = "{{ kestra.url }}";
-    private static final String NO_AUTH_MESSAGE = "No authentication method provided. Set 'auth.apiToken', or " +
-        "'auth.username' and 'auth.password', or configure a default one with the 'kestra.tasks.sdk.authentication' properties. " +
-        "If this API requires no authentication, set 'auth.auto' to false and leave the credentials unset.";
+    private static final String NO_AUTH_MESSAGE = "No Kestra API credentials found for this task. Set the `auth` property of the task, " +
+        "or set default SDK credentials on the namespace or the tenant (Enterprise Edition) or with the `kestra.tasks.sdk.authentication` " +
+        "configuration properties. To call a Kestra API that requires no authentication, set `auth.auto` to false and set `kestraUrl` to that API. " +
+        "See https://kestra.io/docs/configuration/sdk-credentials";
 
     private final String url;
     private final DefaultAuthSupplier defaultAuth;
@@ -77,17 +78,9 @@ final class KestraApiConnection {
      * </ul>
      *
      * <p>The fourth combination — {@code auth.auto} on, no credential on the task, and nothing configured for the
-     * instance to fall back on — is a configuration error rather than a scenario. A task family that requires
-     * authentication ({@code requireAuthentication}) then fails with {@link #NO_AUTH_MESSAGE} instead of quietly
-     * calling unauthenticated, since nothing in the flow said that was the intent.
-     *
-     * <p>{@code requireAuthentication} is what separates the two families in that last case:
-     * {@code AbstractKestraTask} (whose {@code auth} property is mandatory) throws. {@code AbstractCloningTask}
-     * (whose {@code auth} property is optional, used by {@code Clone}/{@code Push*}/{@code Sync*}/
-     * {@code NamespaceSync}) preserves its long-standing behavior of returning an unauthenticated client, since
-     * some deployments legitimately point these tasks at a Kestra API that does not require authentication and
-     * existing flows rely on that. Tracked for a follow-up decision on whether to align it with the strict
-     * behavior.
+     * instance to fall back on — is a configuration error rather than a scenario. Both families then fail with
+     * {@link #NO_AUTH_MESSAGE} instead of quietly calling unauthenticated, since nothing in the flow said that was
+     * the intent. A default SDK authentication that carries only a URL, or a blank API token, counts as nothing configured.
      *
      * <p>{@code family} carries the two ways the two hierarchies have always differed and must keep differing
      * (see {@link KestraTaskFamily}): which credential wins in the default SDK authentication when it carries both
@@ -95,7 +88,7 @@ final class KestraApiConnection {
      *
      * <p>{@code sslContext} is the TLS context for this client only; {@code null} keeps the JVM default.
      */
-    static KestraClient buildClient(RunContext runContext, @Nullable Property<String> kestraUrl, @Nullable KestraApiAuth auth, boolean requireAuthentication, KestraTaskFamily family, @Nullable SSLContext sslContext) throws IllegalVariableEvaluationException {
+    static KestraClient buildClient(RunContext runContext, @Nullable Property<String> kestraUrl, @Nullable KestraApiAuth auth, KestraTaskFamily family, @Nullable SSLContext sslContext) throws IllegalVariableEvaluationException {
         KestraApiConnection connection = resolve(runContext, kestraUrl, auth);
         runContext.logger().debug("Kestra URL: {}", safeUrl(connection.url()));
 
@@ -127,11 +120,12 @@ final class KestraApiConnection {
 
         Optional<SDK.Auth> autoAuth = connection.defaultAuth();
         if (autoAuth.isPresent()) {
+            Optional<String> defaultApiToken = autoAuth.get().apiToken().filter(Predicate.not(String::isBlank));
             // The order below is the only difference between the two families' default-auth resolution: restoring
             // the pre-extraction precedence for each is the entire point of this branch (see KestraTaskFamily).
             if (family == KestraTaskFamily.KESTRA_API) {
-                if (autoAuth.get().apiToken().isPresent()) {
-                    return builder.tokenAuth(autoAuth.get().apiToken().get()).build();
+                if (defaultApiToken.isPresent()) {
+                    return builder.tokenAuth(defaultApiToken.get()).build();
                 }
                 if (autoAuth.get().username().isPresent() && autoAuth.get().password().isPresent()) {
                     return builder.basicAuth(autoAuth.get().username().get(), autoAuth.get().password().get()).build();
@@ -140,13 +134,13 @@ final class KestraApiConnection {
                 if (autoAuth.get().username().isPresent() && autoAuth.get().password().isPresent()) {
                     return builder.basicAuth(autoAuth.get().username().get(), autoAuth.get().password().get()).build();
                 }
-                if (autoAuth.get().apiToken().isPresent()) {
-                    return builder.tokenAuth(autoAuth.get().apiToken().get()).build();
+                if (defaultApiToken.isPresent()) {
+                    return builder.tokenAuth(defaultApiToken.get()).build();
                 }
             }
         }
 
-        if (requireAuthentication && connection.auto()) {
+        if (connection.auto()) {
             throw new IllegalArgumentException(NO_AUTH_MESSAGE);
         }
 
