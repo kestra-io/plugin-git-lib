@@ -4,10 +4,14 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -83,19 +87,19 @@ class TrustedCaGitTransportTest {
     private RunContextFactory runContextFactory;
 
     private org.eclipse.jgit.transport.http.HttpConnectionFactory previousFactory;
-    private java.net.ProxySelector previousSelector;
+    private ProxySelector previousSelector;
     private GitServer server;
 
     @BeforeEach
     void rememberGlobalFactory() {
         previousFactory = HttpTransport.getConnectionFactory();
-        previousSelector = java.net.ProxySelector.getDefault();
+        previousSelector = ProxySelector.getDefault();
     }
 
     @AfterEach
     void restoreGlobalFactory() throws Exception {
         HttpTransport.setConnectionFactory(previousFactory);
-        java.net.ProxySelector.setDefault(previousSelector);
+        ProxySelector.setDefault(previousSelector);
         if (server != null) {
             server.close();
         }
@@ -157,14 +161,14 @@ class TrustedCaGitTransportTest {
     void trustedCaComposesWithNoProxyAndTimeouts(org.eclipse.jgit.transport.http.HttpConnectionFactory factory) throws Exception {
         HttpTransport.setConnectionFactory(factory);
         // A dead proxy: the request only succeeds if noProxy is honoured together with the CA
-        java.net.ProxySelector.setDefault(new java.net.ProxySelector() {
+        ProxySelector.setDefault(new ProxySelector() {
             @Override
-            public java.util.List<Proxy> select(java.net.URI uri) {
-                return java.util.List.of(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 1)));
+            public List<Proxy> select(URI uri) {
+                return List.of(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 1)));
             }
 
             @Override
-            public void connectFailed(java.net.URI uri, java.net.SocketAddress sa, IOException ioe) {
+            public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
                 // nothing to do
             }
         });

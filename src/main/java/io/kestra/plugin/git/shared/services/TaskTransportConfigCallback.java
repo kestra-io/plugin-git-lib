@@ -9,14 +9,13 @@ import org.eclipse.jgit.transport.SshTransport;
 import org.eclipse.jgit.transport.Transport;
 import org.eclipse.jgit.transport.TransportHttp;
 import org.eclipse.jgit.transport.http.HttpConnectionFactory;
-import org.eclipse.jgit.transport.http.apache.HttpClientConnectionFactory;
 
 /**
  * Applies SSH key setup to SSH transports and the task's trusted CA to HTTP(S) transports, so the two settings
  * compose instead of one replacing the other.
  *
- * <p>HTTP transports are always built on a fresh Apache HTTP client factory owned by that transport. JGit's static
- * default is the JDK client, which behaves differently (e.g. it disables Basic auth for HTTPS proxy tunnelling), and
+ * <p>HTTP transports are always built on a fresh Apache HTTP client factory owned by that transport (SOCKS proxies
+ * keep using the JDK client, see {@link SocksAwareHttpConnectionFactory}). JGit's static default is the JDK client, which behaves differently (e.g. it disables Basic auth for HTTPS proxy tunnelling), and
  * replacing the JVM-global factory would leak one task's settings to every other task on the worker.
  */
 public class TaskTransportConfigCallback implements TransportConfigCallback {
@@ -37,7 +36,7 @@ public class TaskTransportConfigCallback implements TransportConfigCallback {
      * @param httpSettings {@code noProxy} and timeouts applied to {@link TransportHttp}
      */
     public TaskTransportConfigCallback(SshTransportConfigCallback ssh, TrustManager[] trustManagers, HttpSettings httpSettings) {
-        this(ssh, trustManagers, httpSettings, HttpClientConnectionFactory::new);
+        this(ssh, trustManagers, httpSettings, SocksAwareHttpConnectionFactory::new);
     }
 
     /**
@@ -61,7 +60,7 @@ public class TaskTransportConfigCallback implements TransportConfigCallback {
             ssh.configure(transport);
         } else if (transport instanceof TransportHttp http) {
             // Never HttpTransport.setConnectionFactory: that is JVM-global and would leak to other tasks.
-            HttpConnectionFactory factory = baseFactory.get();
+            var factory = baseFactory.get();
             if (!httpSettings.isDefault()) {
                 factory = new TaskHttpConnectionFactory(factory, httpSettings);
             }

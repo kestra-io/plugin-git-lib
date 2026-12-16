@@ -257,7 +257,6 @@ class HttpTransportSettingsTest {
     void httpTransportUsesAnApacheChainWhateverTheGlobalFactoryIs() throws Exception {
         HttpTransport.setConnectionFactory(new JDKHttpConnectionFactory());
         var global = HttpTransport.getConnectionFactory();
-        var created = new ArrayList<HttpConnection>();
         var callback = new TaskTransportConfigCallback(null, null, HttpSettings.NONE);
 
         try (var git = Git.init().setDirectory(tempDir.resolve("local").toFile()).call();
@@ -266,9 +265,28 @@ class HttpTransportSettingsTest {
 
             var factory = ((TransportHttp) transport).getHttpConnectionFactory();
             assertThat(factory, is(not(sameInstance(global))));
-            created.add(factory.create(new URL("http://127.0.0.1:1/")));
-            assertThat(created.get(0), instanceOf(HttpClientConnection.class));
+            assertThat(factory.create(new URL("http://127.0.0.1:1/")), instanceOf(HttpClientConnection.class));
             assertThat(HttpTransport.getConnectionFactory(), is(sameInstance(global)));
+        }
+    }
+
+    @Test
+    void socksProxyKeepsTheJdkClientWhileOtherProxiesUseApache() throws Exception {
+        var callback = new TaskTransportConfigCallback(null, null, new HttpSettings(false, 1000, 2000));
+        var address = new InetSocketAddress("127.0.0.1", 1);
+        var url = new URL("http://127.0.0.1:2/");
+
+        try (var git = Git.init().setDirectory(tempDir.resolve("local").toFile()).call();
+            var transport = Transport.open(git.getRepository(), new URIish("http://127.0.0.1/repo.git"))) {
+            callback.configure(transport);
+            var factory = ((TransportHttp) transport).getHttpConnectionFactory();
+
+            var socks = factory.create(url, new java.net.Proxy(java.net.Proxy.Type.SOCKS, address));
+            assertThat(socks, is(not(instanceOf(HttpClientConnection.class))));
+            assertThat(socks.getClass().getName(), containsString("JDKHttpConnection"));
+            assertThat(factory.create(url, new java.net.Proxy(java.net.Proxy.Type.HTTP, address)), instanceOf(HttpClientConnection.class));
+            assertThat(factory.create(url, java.net.Proxy.NO_PROXY), instanceOf(HttpClientConnection.class));
+            assertThat(factory.create(url), instanceOf(HttpClientConnection.class));
         }
     }
 
