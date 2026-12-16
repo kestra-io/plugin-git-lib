@@ -571,7 +571,7 @@ class AbstractCloneTest {
         assertThrows(Exception.class, () -> task.run(runContext));
         assertThat(
             "A missing tag must not discard a valid cache entry",
-            runContext.storage().getCacheFile("git-cache", objectId, null).isPresent(),
+            hasCacheEntry(runContext, objectId),
             is(true)
         );
     }
@@ -596,7 +596,7 @@ class AbstractCloneTest {
         seed.run(seedContext);
 
         String objectId = AbstractClone.computeCacheObjectId(url, null);
-        assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
+        assertThat(hasCacheEntry(seedContext, objectId), is(true));
 
         // the remote disappears, so the fetch on the restored cache fails with a transport error
         FileUtils.deleteDirectory(remote.toFile());
@@ -612,7 +612,7 @@ class AbstractCloneTest {
         assertThrows(Exception.class, () -> task.run(runContext));
         assertThat(
             "A transport failure must not discard a valid cache entry",
-            runContext.storage().getCacheFile("git-cache", objectId, null).isPresent(),
+            hasCacheEntry(runContext, objectId),
             is(true)
         );
     }
@@ -1271,7 +1271,7 @@ class AbstractCloneTest {
         assertThat(ex.getMessage(), containsString("commit not found"));
         assertThat(
             "An unknown commit must not discard a valid cache entry",
-            runContext.storage().getCacheFile("git-cache", objectId, null).isPresent(),
+            hasCacheEntry(runContext, objectId),
             is(true)
         );
     }
@@ -1301,7 +1301,7 @@ class AbstractCloneTest {
         var seedContext = TestsUtils.mockRunContext(runContextFactory, seed, Map.of());
         seed.run(seedContext);
         var objectId = AbstractClone.computeCacheObjectId(url, null);
-        assertThat(seedContext.storage().getCacheFile("git-cache", objectId, null).isPresent(), is(true));
+        assertThat(hasCacheEntry(seedContext, objectId), is(true));
 
         List<LogEntry> logs = new CopyOnWriteArrayList<>();
         logQueue.addListener(logs::add);
@@ -1321,7 +1321,7 @@ class AbstractCloneTest {
         assertThat(ex.getMessage(), containsString("commit not found"));
         assertThat(
             "An unknown commit must not discard a valid cache entry",
-            runContext.storage().getCacheFile("git-cache", objectId, null).isPresent(),
+            hasCacheEntry(runContext, objectId),
             is(true)
         );
         var unshallowed = TestsUtils.awaitLogs(logs, e -> e.getMessage() != null && e.getMessage().contains("unshallowing repository"), 1);
