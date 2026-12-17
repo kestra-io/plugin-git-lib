@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -195,16 +196,16 @@ class AbstractPushTaskTest {
 
     @Test
     void parentPath_isRejectedAndNothingIsWritten() throws Exception {
-        var name = IdUtils.create() + ".txt";
+        var name = IdUtils.create();
 
-        var cloneDirectory = assertPathIsRejected(newPushableRemote(), "_outputs", "../../" + name);
+        var cloneDirectory = assertPathIsRejected(newPushableRemote(), "_outputs", "../../%s".formatted(name));
 
         assertThat(Files.exists(cloneDirectory.resolveSibling(name)), is(false));
     }
 
     @Test
     void gitDirectoryOutsideTheClone_isRejectedAndNothingIsWritten() throws Exception {
-        var name = IdUtils.create() + ".txt";
+        var name = IdUtils.create();
 
         var cloneDirectory = assertPathIsRejected(newPushableRemote(), "..", name);
 
@@ -213,17 +214,42 @@ class AbstractPushTaskTest {
 
     @Test
     void symlinkLeavingTheClone_isRejectedAndNothingIsWritten(@TempDir Path linked) throws Exception {
-        var remote = newPushableRemote();
-        try (Git git = Git.open(remote.toFile())) {
-            Files.createSymbolicLink(remote.resolve("link"), linked);
-            git.add().addFilepattern("link").call();
-            git.commit().setMessage("link").call();
-        }
+        var remote = newPushableRemoteWithSymlink(linked);
 
         assertPathIsRejected(remote, ".", "link/target.txt");
         assertPathIsRejected(remote, ".", "missing/../link/target.txt");
 
         assertThat(Files.exists(linked.resolve("target.txt")), is(false));
+    }
+
+    // The link only resolves once the first file has created `newdir`, after the paths were checked.
+    @Test
+    void danglingSymlinkCompletedByAnotherFile_isRejectedAndNothingIsWritten() throws Exception {
+        var remote = newPushableRemoteWithSymlink(Path.of("newdir/../.git"));
+        var runContext = runContextFactory.of();
+        var filesToWrite = new LinkedHashMap<String, String>();
+        filesToWrite.put("newdir/valid.txt", "content");
+        filesToWrite.put("link/target.txt", "overwritten");
+        var task = TestPushTask.builder()
+            .url(Property.ofValue(remote.toUri().toString()))
+            .filesToWrite(filesToWrite)
+            .build();
+
+        assertThrows(NoSuchFileException.class, () -> task.run(runContext));
+
+        var cloneDirectory = runContext.workingDir().path();
+        assertThat(Files.exists(cloneDirectory.resolve(".git/target.txt")), is(false));
+        assertThat(Files.exists(cloneDirectory.resolve("newdir")), is(false));
+    }
+
+    private Path newPushableRemoteWithSymlink(Path linkTarget) throws Exception {
+        var remote = newPushableRemote();
+        try (Git git = Git.open(remote.toFile())) {
+            Files.createSymbolicLink(remote.resolve("link"), linkTarget);
+            git.add().addFilepattern("link").call();
+            git.commit().setMessage("link").call();
+        }
+        return remote;
     }
 
     @Test
@@ -235,7 +261,7 @@ class AbstractPushTaskTest {
 
     private Path assertPathIsRejected(Path remote, String gitDirectory, String path) throws Exception {
         var runContext = runContextFactory.of();
-        var validPath = IdUtils.create() + ".txt";
+        var validPath = IdUtils.create();
         var filesToWrite = new LinkedHashMap<String, String>();
         filesToWrite.put(validPath, "content");
         filesToWrite.put(path, "overwritten");
@@ -248,7 +274,7 @@ class AbstractPushTaskTest {
         var exception = assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
 
         var cloneDirectory = runContext.workingDir().path();
-        assertThat(exception.getMessage(), containsString("outside the cloned repository"));
+        assertThat(exception.getMessage(), containsString("must stay inside the cloned repository"));
         assertThat(Files.exists(cloneDirectory.resolve(gitDirectory).resolve(validPath)), is(false));
         return cloneDirectory;
     }

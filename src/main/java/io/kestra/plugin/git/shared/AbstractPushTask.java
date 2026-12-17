@@ -249,17 +249,17 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
     }
 
     private static Path resolveInsideClone(Path cloneDirectory, Path path) throws IOException {
-        // The cloned repository can contain symlinks, so compare real locations and not the path text.
+        // The cloned repository can contain symlinks, so compare real locations. A dangling one fails here, as a later write could complete it.
         var normalized = path.normalize();
         var existingParent = normalized.getParent();
-        while (!Files.exists(existingParent)) {
+        while (!Files.exists(existingParent, LinkOption.NOFOLLOW_LINKS)) {
             existingParent = existingParent.getParent();
         }
         var target = existingParent.toRealPath().resolve(existingParent.relativize(normalized));
 
         if (!target.startsWith(cloneDirectory) || cloneDirectory.relativize(target).getName(0).toString().equalsIgnoreCase(Constants.DOT_GIT)) {
             throw new IllegalArgumentException(
-                "Cannot write '%s': it is outside the cloned repository or inside `.git`. Use a path relative to `gitDirectory`.".formatted(path)
+                "Cannot write '%s': pushed files must stay inside the cloned repository and outside `.git`.".formatted(path)
             );
         }
         return target;
