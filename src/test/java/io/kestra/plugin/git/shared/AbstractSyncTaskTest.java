@@ -12,6 +12,7 @@ import java.util.stream.Collectors;
 
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
@@ -104,6 +105,30 @@ class AbstractSyncTaskTest {
         task.run(runContext);
 
         assertThat(deletedResources, hasItem("/stale-resource.txt"));
+    }
+
+    @Test
+    void run_failsWhenGitDirectoryIsOutsideTheClone(@TempDir Path outside) throws Exception {
+        var remote = newRemoteWithDefaultBranchContent();
+        try (var git = Git.open(remote.toFile())) {
+            Files.createSymbolicLink(remote.resolve("link"), outside);
+            git.add().addFilepattern("link").call();
+            git.commit().setMessage("link").call();
+        }
+
+        for (var gitDirectory : List.of("..", "link", ".git")) {
+            var writtenPaths = new CopyOnWriteArrayList<String>();
+            var task = TestSyncTask.builder()
+                .url(Property.ofValue(remote.toUri().toString()))
+                .branch(Property.ofValue("main"))
+                .failOnMissingBranch(Property.ofValue(false))
+                .gitDirectory(Property.ofValue(gitDirectory))
+                .writtenPaths(writtenPaths)
+                .build();
+
+            assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()), gitDirectory);
+            assertThat(writtenPaths, empty());
+        }
     }
 
     /** The happy path — an existing branch — must keep working: the branch check must not be a false positive. */

@@ -1,7 +1,13 @@
 package io.kestra.plugin.git.shared;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+
+import org.eclipse.jgit.lib.Constants;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.annotations.PluginProperty;
@@ -102,6 +108,39 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
             page++;
         } while (results.size() == size);
         return out;
+    }
+
+    /** Fails when the real location of {@code gitDirectory}, symlinks included, is outside the cloned repository or inside {@code .git}. */
+    protected static Path resolveGitDirectory(RunContext runContext, String rGitDirectory) throws IOException {
+        var gitDirectory = runContext.workingDir().resolve(Path.of(rGitDirectory));
+        var cloneDirectory = runContext.workingDir().path().toRealPath();
+        var target = realLocation(gitDirectory.normalize());
+
+        if (!target.startsWith(cloneDirectory) || isGitMetadata(cloneDirectory, target)) {
+            throw new IllegalArgumentException(
+                "Invalid `gitDirectory` '%s': it must be inside the cloned repository and outside `.git`.".formatted(rGitDirectory)
+            );
+        }
+        return gitDirectory;
+    }
+
+    /** Resolves the symlinks of a normalized path that may not exist yet. */
+    static Path realLocation(Path path) throws IOException {
+        var existing = path;
+        // A dangling symlink counts as existing so toRealPath fails on it: a later write could complete it.
+        while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            existing = existing.getParent();
+        }
+        return existing.toRealPath().resolve(existing.relativize(path));
+    }
+
+    static boolean isGitMetadata(Path cloneDirectory, Path target) {
+        for (var name : cloneDirectory.relativize(target)) {
+            if (name.toString().equalsIgnoreCase(Constants.DOT_GIT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     protected static boolean isDescendant(String rootNamespace, String namespace) {

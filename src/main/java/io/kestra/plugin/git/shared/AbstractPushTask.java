@@ -127,8 +127,8 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
 
     public abstract Property<String> fetchedNamespace();
 
-    private Path createGitDirectory(RunContext runContext) throws IllegalVariableEvaluationException {
-        Path flowDirectory = runContext.workingDir().resolve(Path.of(runContext.render(this.getGitDirectory()).as(String.class).orElse(null)));
+    private Path createGitDirectory(RunContext runContext) throws IllegalVariableEvaluationException, IOException {
+        Path flowDirectory = resolveGitDirectory(runContext, runContext.render(this.getGitDirectory()).as(String.class).orElse(null));
         flowDirectory.toFile().mkdirs();
         return flowDirectory;
     }
@@ -237,11 +237,34 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
         return false;
     }
 
-    private void writeResourceFiles(Map<Path, Supplier<InputStream>> contentByPath) throws Exception {
-        contentByPath.forEach(throwBiConsumer((path, content) -> this.writeResourceFile(path, content.get())));
+    /** Returns the files written, without those inside {@code .git}, which Git never commits. */
+    private Map<Path, Supplier<InputStream>> writeResourceFiles(RunContext runContext, Map<Path, Supplier<InputStream>> contentByPath) throws Exception {
+        var cloneDirectory = runContext.workingDir().path().toRealPath();
+        var writtenContentByPath = new LinkedHashMap<Path, Supplier<InputStream>>();
+        // Resolve every path before the first write, so a rejected one leaves nothing behind.
+        var contentByTarget = new LinkedHashMap<Path, Supplier<InputStream>>();
+        for (var entry : contentByPath.entrySet()) {
+            var path = entry.getKey().normalize();
+            var target = realLocation(path.getParent()).resolve(path.getFileName());
+
+            if (!target.startsWith(cloneDirectory)) {
+                throw new IllegalArgumentException("Cannot write '%s': pushed files must stay inside the cloned repository.".formatted(entry.getKey()));
+            }
+            if (!isGitMetadata(cloneDirectory, target)) {
+                contentByTarget.put(target, entry.getValue());
+                writtenContentByPath.put(entry.getKey(), entry.getValue());
+            }
+        }
+
+        if (writtenContentByPath.size() < contentByPath.size()) {
+            runContext.logger().warn("Skipped {} file(s) inside `.git`, they are never pushed", contentByPath.size() - writtenContentByPath.size());
+        }
+
+        contentByTarget.forEach(throwBiConsumer((path, content) -> this.writeResourceFile(path, content.get())));
+        return writtenContentByPath;
     }
 
-    protected void writeResourceFile(Path path, InputStream inputStream) throws IOException {
+    protected final void writeResourceFile(Path path, InputStream inputStream) throws IOException {
         if (!path.getParent().toFile().exists()) {
             path.getParent().toFile().mkdirs();
         }
@@ -477,7 +500,7 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
             boolean deleteOnly = rPushMode == PushMode.DELETE_ONLY;
 
             if (!deleteOnly) {
-                this.writeResourceFiles(contentByPath);
+                contentByPath = this.writeResourceFiles(runContext, contentByPath);
             }
 
             KestraIgnore kestraIgnore = this.applyKestraIgnoreFiltering() ? new KestraIgnore(localGitDirectory) : null;
