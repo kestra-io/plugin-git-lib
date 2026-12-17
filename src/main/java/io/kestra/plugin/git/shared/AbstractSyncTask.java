@@ -78,9 +78,9 @@ public abstract class AbstractSyncTask<T, O extends AbstractSyncTask.Output> ext
 
     public abstract Property<String> fetchedNamespace();
 
-    private Path createGitDirectory(RunContext runContext) throws IllegalVariableEvaluationException {
+    private Path createGitDirectory(RunContext runContext) throws IllegalVariableEvaluationException, IOException {
         String gitDirectoryPath = runContext.render(this.getGitDirectory()).as(String.class).orElse(null);
-        Path syncDirectory = runContext.workingDir().resolve(Path.of(gitDirectoryPath));
+        Path syncDirectory = resolveGitDirectory(runContext, gitDirectoryPath);
 
         if (!Files.exists(syncDirectory) && runContext.render(this.failOnMissingDirectory).as(Boolean.class).orElse(true)) {
             throw new IllegalArgumentException(

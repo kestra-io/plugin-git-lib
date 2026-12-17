@@ -127,8 +127,8 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
 
     public abstract Property<String> fetchedNamespace();
 
-    private Path createGitDirectory(RunContext runContext) throws IllegalVariableEvaluationException {
-        Path flowDirectory = runContext.workingDir().resolve(Path.of(runContext.render(this.getGitDirectory()).as(String.class).orElse(null)));
+    private Path createGitDirectory(RunContext runContext) throws IllegalVariableEvaluationException, IOException {
+        Path flowDirectory = resolveGitDirectory(runContext, runContext.render(this.getGitDirectory()).as(String.class).orElse(null));
         flowDirectory.toFile().mkdirs();
         return flowDirectory;
     }
@@ -237,35 +237,34 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
         return false;
     }
 
-    private void writeResourceFiles(RunContext runContext, Map<Path, Supplier<InputStream>> contentByPath) throws Exception {
+    /** Returns the files written, without those inside {@code .git}, which Git never commits. */
+    private Map<Path, Supplier<InputStream>> writeResourceFiles(RunContext runContext, Map<Path, Supplier<InputStream>> contentByPath) throws Exception {
         var cloneDirectory = runContext.workingDir().path().toRealPath();
+        var writtenContentByPath = new LinkedHashMap<Path, Supplier<InputStream>>();
         // Resolve every path before the first write, so a rejected one leaves nothing behind.
         var contentByTarget = new LinkedHashMap<Path, Supplier<InputStream>>();
         for (var entry : contentByPath.entrySet()) {
-            contentByTarget.put(resolveInsideClone(cloneDirectory, entry.getKey()), entry.getValue());
+            var path = entry.getKey().normalize();
+            var target = realLocation(path.getParent()).resolve(path.getFileName());
+
+            if (!target.startsWith(cloneDirectory)) {
+                throw new IllegalArgumentException("Cannot write '%s': pushed files must stay inside the cloned repository.".formatted(entry.getKey()));
+            }
+            if (!isGitMetadata(cloneDirectory, target)) {
+                contentByTarget.put(target, entry.getValue());
+                writtenContentByPath.put(entry.getKey(), entry.getValue());
+            }
+        }
+
+        if (writtenContentByPath.size() < contentByPath.size()) {
+            runContext.logger().warn("Skipped {} file(s) inside `.git`, they are never pushed", contentByPath.size() - writtenContentByPath.size());
         }
 
         contentByTarget.forEach(throwBiConsumer((path, content) -> this.writeResourceFile(path, content.get())));
+        return writtenContentByPath;
     }
 
-    private static Path resolveInsideClone(Path cloneDirectory, Path path) throws IOException {
-        // The cloned repository can contain symlinks, so compare real locations. A dangling one fails here, as a later write could complete it.
-        var normalized = path.normalize();
-        var existingParent = normalized.getParent();
-        while (!Files.exists(existingParent, LinkOption.NOFOLLOW_LINKS)) {
-            existingParent = existingParent.getParent();
-        }
-        var target = existingParent.toRealPath().resolve(existingParent.relativize(normalized));
-
-        if (!target.startsWith(cloneDirectory) || cloneDirectory.relativize(target).getName(0).toString().equalsIgnoreCase(Constants.DOT_GIT)) {
-            throw new IllegalArgumentException(
-                "Cannot write '%s': pushed files must stay inside the cloned repository and outside `.git`.".formatted(path)
-            );
-        }
-        return target;
-    }
-
-    protected void writeResourceFile(Path path, InputStream inputStream) throws IOException {
+    protected final void writeResourceFile(Path path, InputStream inputStream) throws IOException {
         if (!path.getParent().toFile().exists()) {
             path.getParent().toFile().mkdirs();
         }
@@ -501,7 +500,7 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
             boolean deleteOnly = rPushMode == PushMode.DELETE_ONLY;
 
             if (!deleteOnly) {
-                this.writeResourceFiles(runContext, contentByPath);
+                contentByPath = this.writeResourceFiles(runContext, contentByPath);
             }
 
             KestraIgnore kestraIgnore = this.applyKestraIgnoreFiltering() ? new KestraIgnore(localGitDirectory) : null;

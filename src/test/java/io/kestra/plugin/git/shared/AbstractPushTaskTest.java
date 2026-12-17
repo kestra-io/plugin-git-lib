@@ -253,10 +253,46 @@ class AbstractPushTaskTest {
     }
 
     @Test
-    void gitMetadataPath_isRejectedAndNothingIsWritten() throws Exception {
-        var cloneDirectory = assertPathIsRejected(newPushableRemote(), ".", ".git/config");
+    void gitMetadataPaths_areSkippedAndOtherFilesArePushed() throws Exception {
+        var remote = newPushableRemoteWithSymlink(Path.of(".git"));
+        var runContext = runContextFactory.of();
 
+        TestPushTask.builder()
+            .url(Property.ofValue(remote.toUri().toString()))
+            .filesToWrite(Map.of(".git/config", "overwritten", "link/config", "overwritten", "sub/.git/config", "overwritten", "valid.txt", "content"))
+            .build()
+            .run(runContext);
+
+        var cloneDirectory = runContext.workingDir().path();
         assertThat(Files.readString(cloneDirectory.resolve(".git/config")), not(is("overwritten")));
+        assertThat(Files.exists(cloneDirectory.resolve("sub")), is(false));
+        assertThat(pushedTreeContains(remote, "valid.txt"), is(true));
+    }
+
+    @Test
+    void deleteOnly_withGitDirectoryOutsideTheClone_isRejected() throws Exception {
+        var remote = newPushableRemote();
+        var task = TestPushTask.builder()
+            .url(Property.ofValue(remote.toUri().toString()))
+            .gitDirectory(Property.ofValue(".."))
+            .pushMode(Property.ofValue(PushMode.DELETE_ONLY))
+            .build();
+
+        assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+
+        assertThat(pushedTreeContains(remote, "resource-a.txt"), is(true));
+    }
+
+    @Test
+    void gitDirectoryThroughSymlinkLeavingTheClone_isRejectedAndNothingIsCreated(@TempDir Path linked) throws Exception {
+        var task = TestPushTask.builder()
+            .url(Property.ofValue(newPushableRemoteWithSymlink(linked).toUri().toString()))
+            .gitDirectory(Property.ofValue("link/created"))
+            .build();
+
+        assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+
+        assertThat(Files.exists(linked.resolve("created")), is(false));
     }
 
     private Path assertPathIsRejected(Path remote, String gitDirectory, String path) throws Exception {
@@ -274,7 +310,7 @@ class AbstractPushTaskTest {
         var exception = assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
 
         var cloneDirectory = runContext.workingDir().path();
-        assertThat(exception.getMessage(), containsString("must stay inside the cloned repository"));
+        assertThat(exception.getMessage(), containsString("inside the cloned repository"));
         assertThat(Files.exists(cloneDirectory.resolve(gitDirectory).resolve(validPath)), is(false));
         return cloneDirectory;
     }
