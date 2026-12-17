@@ -237,8 +237,32 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
         return false;
     }
 
-    private void writeResourceFiles(Map<Path, Supplier<InputStream>> contentByPath) throws Exception {
-        contentByPath.forEach(throwBiConsumer((path, content) -> this.writeResourceFile(path, content.get())));
+    private void writeResourceFiles(RunContext runContext, Map<Path, Supplier<InputStream>> contentByPath) throws Exception {
+        var cloneDirectory = runContext.workingDir().path().toRealPath();
+        // Resolve every path before the first write, so a rejected one leaves nothing behind.
+        var contentByTarget = new LinkedHashMap<Path, Supplier<InputStream>>();
+        for (var entry : contentByPath.entrySet()) {
+            contentByTarget.put(resolveInsideClone(cloneDirectory, entry.getKey()), entry.getValue());
+        }
+
+        contentByTarget.forEach(throwBiConsumer((path, content) -> this.writeResourceFile(path, content.get())));
+    }
+
+    private static Path resolveInsideClone(Path cloneDirectory, Path path) throws IOException {
+        // The cloned repository can contain symlinks, so compare real locations and not the path text.
+        var normalized = path.normalize();
+        var existingParent = normalized.getParent();
+        while (!Files.exists(existingParent)) {
+            existingParent = existingParent.getParent();
+        }
+        var target = existingParent.toRealPath().resolve(existingParent.relativize(normalized));
+
+        if (!target.startsWith(cloneDirectory) || cloneDirectory.relativize(target).getName(0).toString().equalsIgnoreCase(Constants.DOT_GIT)) {
+            throw new IllegalArgumentException(
+                "Cannot write '%s': it is outside the cloned repository or inside `.git`. Use a path relative to `gitDirectory`.".formatted(path)
+            );
+        }
+        return target;
     }
 
     protected void writeResourceFile(Path path, InputStream inputStream) throws IOException {
@@ -477,7 +501,7 @@ public abstract class AbstractPushTask<O extends AbstractPushTask.Output> extend
             boolean deleteOnly = rPushMode == PushMode.DELETE_ONLY;
 
             if (!deleteOnly) {
-                this.writeResourceFiles(contentByPath);
+                this.writeResourceFiles(runContext, contentByPath);
             }
 
             KestraIgnore kestraIgnore = this.applyKestraIgnoreFiltering() ? new KestraIgnore(localGitDirectory) : null;

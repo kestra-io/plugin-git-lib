@@ -5,6 +5,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -16,6 +17,7 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -27,6 +29,7 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.JacksonMapper;
+import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.Rethrow;
 import io.kestra.plugin.git.shared.AbstractPushTask.PushMode;
 import io.kestra.plugin.git.shared.TestTasks.TestEeStylePushTask;
@@ -36,8 +39,11 @@ import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @KestraTest
 class AbstractPushTaskTest {
@@ -162,6 +168,89 @@ class AbstractPushTaskTest {
 
         assertThat(output.getCommitId(), notNullValue());
         assertThat(pushedTreeContains(remote, "resource-b.txt"), is(true));
+    }
+
+    @Test
+    void nestedContent_isPushedUnderTheGitDirectory() throws Exception {
+        var remote = newPushableRemote();
+
+        TestPushTask.builder()
+            .url(Property.ofValue(remote.toUri().toString()))
+            .gitDirectory(Property.ofValue("_outputs"))
+            .filesToWrite(Map.of("reports/a.csv", "new content\n"))
+            .build()
+            .run(runContextFactory.of());
+
+        assertThat(pushedTreeContains(remote, "_outputs/reports/a.csv"), is(true));
+    }
+
+    @Test
+    void absolutePath_isRejectedAndNothingIsWritten(@TempDir Path outside) throws Exception {
+        var target = outside.resolve("target.txt");
+
+        assertPathIsRejected(newPushableRemote(), "_outputs", target.toString());
+
+        assertThat(Files.exists(target), is(false));
+    }
+
+    @Test
+    void parentPath_isRejectedAndNothingIsWritten() throws Exception {
+        var name = IdUtils.create() + ".txt";
+
+        var cloneDirectory = assertPathIsRejected(newPushableRemote(), "_outputs", "../../" + name);
+
+        assertThat(Files.exists(cloneDirectory.resolveSibling(name)), is(false));
+    }
+
+    @Test
+    void gitDirectoryOutsideTheClone_isRejectedAndNothingIsWritten() throws Exception {
+        var name = IdUtils.create() + ".txt";
+
+        var cloneDirectory = assertPathIsRejected(newPushableRemote(), "..", name);
+
+        assertThat(Files.exists(cloneDirectory.resolveSibling(name)), is(false));
+    }
+
+    @Test
+    void symlinkLeavingTheClone_isRejectedAndNothingIsWritten(@TempDir Path linked) throws Exception {
+        var remote = newPushableRemote();
+        try (Git git = Git.open(remote.toFile())) {
+            Files.createSymbolicLink(remote.resolve("link"), linked);
+            git.add().addFilepattern("link").call();
+            git.commit().setMessage("link").call();
+        }
+
+        assertPathIsRejected(remote, ".", "link/target.txt");
+        assertPathIsRejected(remote, ".", "missing/../link/target.txt");
+
+        assertThat(Files.exists(linked.resolve("target.txt")), is(false));
+    }
+
+    @Test
+    void gitMetadataPath_isRejectedAndNothingIsWritten() throws Exception {
+        var cloneDirectory = assertPathIsRejected(newPushableRemote(), ".", ".git/config");
+
+        assertThat(Files.readString(cloneDirectory.resolve(".git/config")), not(is("overwritten")));
+    }
+
+    private Path assertPathIsRejected(Path remote, String gitDirectory, String path) throws Exception {
+        var runContext = runContextFactory.of();
+        var validPath = IdUtils.create() + ".txt";
+        var filesToWrite = new LinkedHashMap<String, String>();
+        filesToWrite.put(validPath, "content");
+        filesToWrite.put(path, "overwritten");
+        var task = TestPushTask.builder()
+            .url(Property.ofValue(remote.toUri().toString()))
+            .gitDirectory(Property.ofValue(gitDirectory))
+            .filesToWrite(filesToWrite)
+            .build();
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
+
+        var cloneDirectory = runContext.workingDir().path();
+        assertThat(exception.getMessage(), containsString("outside the cloned repository"));
+        assertThat(Files.exists(cloneDirectory.resolve(gitDirectory).resolve(validPath)), is(false));
+        return cloneDirectory;
     }
 
     @Test
