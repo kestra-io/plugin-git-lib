@@ -158,8 +158,6 @@ public abstract class AbstractClone extends AbstractCloningTask implements Runna
             path = runContext.workingDir().resolve(Path.of(rDirectory));
         }
 
-        configureHttpTransport(runContext);
-
         // we add this method to configure ssl to allow self signed certs
         configureEnvironmentWithSsl(runContext);
 

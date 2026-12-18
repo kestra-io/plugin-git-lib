@@ -312,8 +312,6 @@ public abstract class AbstractSyncTask<T, O extends AbstractSyncTask.Output> ext
     }
 
     public O run(RunContext runContext) throws Exception {
-        configureHttpTransport(runContext);
-
         GitService gitService = new GitService(this);
 
         gitService.namespaceAccessGuard(runContext, this.fetchedNamespace());

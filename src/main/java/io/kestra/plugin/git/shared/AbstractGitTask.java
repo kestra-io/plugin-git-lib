@@ -2,9 +2,7 @@ package io.kestra.plugin.git.shared;
 
 import java.io.*;
 import java.lang.ref.WeakReference;
-import java.net.Proxy;
 import java.net.URI;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -30,11 +28,7 @@ import org.eclipse.jgit.diff.EditList;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.StoredConfig;
-import org.eclipse.jgit.transport.HttpTransport;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
-import org.eclipse.jgit.transport.http.HttpConnection;
-import org.eclipse.jgit.transport.http.apache.HttpClientConnection;
-import org.eclipse.jgit.transport.http.apache.HttpClientConnectionFactory;
 import org.eclipse.jgit.treewalk.EmptyTreeIterator;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -49,6 +43,7 @@ import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.plugin.git.shared.services.CloneService;
 import io.kestra.plugin.git.shared.services.GitService;
+import io.kestra.plugin.git.shared.services.HttpSettings;
 import io.kestra.plugin.git.shared.services.JGitCleanupIsolation;
 import io.kestra.plugin.git.shared.services.SshTransportConfigCallback;
 import io.kestra.plugin.git.shared.services.TaskTransportConfigCallback;
@@ -181,10 +176,15 @@ public abstract class AbstractGitTask extends Task {
 
     @Schema(
         title = "Disable proxy for HTTP",
-        description = "When true, forces direct connections instead of using the JVM proxy settings."
+        description = """
+            When true, forces direct connections instead of using the JVM proxy settings. \
+            Applies to this task only and to HTTP(S) remotes only.""",
+        defaultValue = "false"
     )
     @PluginProperty(group = "advanced")
     protected Property<Boolean> noProxy;
+
+    private static final int DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 
     @Schema(title = "Initial Git branch")
     @PluginProperty(group = "advanced")
@@ -192,7 +192,9 @@ public abstract class AbstractGitTask extends Task {
 
     @Schema(
         title = "HTTP connect timeout (ms)",
-        description = "Default 10000 ms.",
+        description = """
+            Maximum time to establish the TCP connection. `0` means no limit. \
+            Applies to this task only and to HTTP(S) remotes only.""",
         defaultValue = "10000"
     )
     @PluginProperty(group = "execution")
@@ -200,8 +202,9 @@ public abstract class AbstractGitTask extends Task {
 
     @Schema(
         title = "HTTP read timeout (ms)",
-        description = "Default 60000 ms.",
-        defaultValue = "60000"
+        description = """
+            Maximum time the connection may stay silent while waiting for data, not a limit on the total duration. \
+            `0` or unset means no limit. Applies to this task only and to HTTP(S) remotes only."""
     )
     @PluginProperty(group = "execution")
     protected Property<Integer> readTimeout;
@@ -218,52 +221,23 @@ public abstract class AbstractGitTask extends Task {
     protected Property<Map<String, Object>> gitConfig;
 
     /**
-     * Whether {@link #configureHttpTransport(RunContext)} should always install the connection factory, even when
-     * {@code noProxy}/{@code connectTimeout}/{@code readTimeout} are all left unset.
-     *
-     * <p>Defaults to {@code true}: OSS has always installed the factory unconditionally, applying its 10s/60s
-     * connect/read timeout defaults to every clone/push/sync. Preserving that keeps an OSS clone against an
-     * unresponsive host timing out rather than hanging on jgit's/JDK's infinite defaults. The Enterprise Edition,
-     * whose task family never called this method before the shared-kernel extraction, overrides this to {@code false}
-     * so it does not mutate the process-wide default connection factory when nothing is configured.
+     * @deprecated no longer read: {@code noProxy} and the timeouts are applied per command by
+     *             {@link #authentified(TransportCommand, RunContext)}, never through a JVM-wide factory.
      */
+    @Deprecated(forRemoval = true)
     protected boolean alwaysConfigureHttpTransport() {
         return true;
     }
 
     /**
-     * Installs a JVM-global {@link HttpTransport} connection factory to apply {@code noProxy}/{@code connectTimeout}
-     * /{@code readTimeout}. When {@link #alwaysConfigureHttpTransport()} is {@code false} (the Enterprise Edition),
-     * this method is a no-op unless at least one of the three is configured, so an EE task that leaves them all unset
-     * never mutates the process-wide default connection factory.
+     * No-op kept for binary compatibility with consumers that still call it.
+     *
+     * @deprecated {@code noProxy} and the timeouts are now applied per command, to this task's transport only, by
+     *             {@link #authentified(TransportCommand, RunContext)}; nothing is installed JVM-wide anymore.
      */
+    @Deprecated(forRemoval = true)
     protected void configureHttpTransport(RunContext runContext) throws Exception {
-        final boolean rNoProxy = this.noProxy != null && runContext.render(this.noProxy).as(Boolean.class).orElse(false);
-
-        if (!alwaysConfigureHttpTransport() && !rNoProxy && this.connectTimeout == null && this.readTimeout == null) {
-            return;
-        }
-
-        final Integer rConnectTimeout = this.connectTimeout == null ? 10000 : runContext.render(this.connectTimeout).as(Integer.class).orElse(10000);
-        final Integer rReadTimeout = this.readTimeout == null ? 60000 : runContext.render(this.readTimeout).as(Integer.class).orElse(60000);
-
-        runContext.logger().debug("Configured with noProxy: {}", rNoProxy);
-        HttpTransport.setConnectionFactory(new HttpClientConnectionFactory() {
-            @Override
-            public HttpConnection create(URL url, Proxy proxy) throws IOException {
-                if (rNoProxy) {
-                    HttpClientConnection httpClientConnection = new HttpClientConnection(url.toString(), Proxy.NO_PROXY);
-                    httpClientConnection.setConnectTimeout(rConnectTimeout);
-                    httpClientConnection.setReadTimeout(rReadTimeout);
-                    return httpClientConnection;
-                } else {
-                    HttpConnection httpConnection = super.create(url, proxy);
-                    httpConnection.setConnectTimeout(rConnectTimeout);
-                    httpConnection.setReadTimeout(rReadTimeout);
-                    return httpConnection;
-                }
-            }
-        });
+        // intentionally empty
     }
 
     /**
@@ -483,6 +457,12 @@ public abstract class AbstractGitTask extends Task {
         }
     }
 
+    private static void requireNotNegative(String property, Integer value) {
+        if (value != null && value < 0) {
+            throw new IllegalArgumentException("`" + property + "` must be >= 0 (milliseconds), got " + value);
+        }
+    }
+
     public <T extends TransportCommand<T, ?>> T authentified(T command, RunContext runContext) throws Exception {
         if (this.username != null && this.password != null) {
             command.setCredentialsProvider(
@@ -504,11 +484,16 @@ public abstract class AbstractGitTask extends Task {
         }
         var trustManagers = trustedCaTrustManagers(runContext).orElse(null);
 
-        if (trustManagers != null) {
-            command.setTransportConfigCallback(new TaskTransportConfigCallback(sshCallback, trustManagers));
-        } else if (sshCallback != null) {
-            command.setTransportConfigCallback(sshCallback);
-        }
+        var rNoProxy = runContext.render(this.noProxy).as(Boolean.class).orElse(false);
+        var rConnectTimeout = runContext.render(this.connectTimeout).as(Integer.class).orElse(DEFAULT_CONNECT_TIMEOUT_MS);
+        var rReadTimeout = runContext.render(this.readTimeout).as(Integer.class).orElse(null);
+        requireNotNegative("connectTimeout", rConnectTimeout);
+        requireNotNegative("readTimeout", rReadTimeout);
+        runContext.logger().debug("Configured with noProxy: {}", rNoProxy);
+
+        command.setTransportConfigCallback(
+            new TaskTransportConfigCallback(sshCallback, trustManagers, new HttpSettings(rNoProxy, rConnectTimeout, rReadTimeout))
+        );
 
         return command;
     }
