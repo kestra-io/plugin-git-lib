@@ -112,14 +112,19 @@ public abstract class AbstractCloningTask extends AbstractGitTask {
 
     /** Fails when the real location of {@code gitDirectory}, symlinks included, is outside the cloned repository or inside {@code .git}. */
     protected static Path resolveGitDirectory(RunContext runContext, String rGitDirectory) throws IOException {
-        var gitDirectory = runContext.workingDir().resolve(Path.of(rGitDirectory));
+        var message = "Invalid `gitDirectory` '%s': it must be inside the cloned repository and outside `.git`.".formatted(rGitDirectory);
+        Path gitDirectory;
+        try {
+            gitDirectory = runContext.workingDir().resolve(Path.of(rGitDirectory));
+        } catch (IllegalArgumentException e) {
+            // Core rejects `..` itself, with a message that does not name the property.
+            throw new IllegalArgumentException(message, e);
+        }
         var cloneDirectory = runContext.workingDir().path().toRealPath();
         var target = realLocation(gitDirectory.normalize());
 
         if (!target.startsWith(cloneDirectory) || isGitMetadata(cloneDirectory, target)) {
-            throw new IllegalArgumentException(
-                "Invalid `gitDirectory` '%s': it must be inside the cloned repository and outside `.git`.".formatted(rGitDirectory)
-            );
+            throw new IllegalArgumentException(message);
         }
         return gitDirectory;
     }
